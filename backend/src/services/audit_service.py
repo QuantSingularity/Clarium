@@ -34,6 +34,14 @@ def _compute_hash(
     This creates a tamper-evident chain: changing any past record
     breaks the hash of every subsequent record.
     """
+    # Normalize the timestamp to a timezone-aware UTC value before serializing.
+    # At write time created_at is tz-aware UTC, but some drivers (notably SQLite)
+    # return a naive datetime on read-back; without this normalization the
+    # verifier would compute "...T..." instead of "...T...+00:00" and report the
+    # (intact) chain as tampered.
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+
     content = json.dumps(
         {
             "entity_type": entity_type,

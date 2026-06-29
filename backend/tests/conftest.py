@@ -41,6 +41,10 @@ async def db_engine():
     yield TEST_ENGINE
     async with TEST_ENGINE.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
+    # Dispose the engine so aiosqlite's background connection threads are joined.
+    # Without this the interpreter can hang at exit waiting on those threads,
+    # which makes `pytest` (and CI) appear to freeze after the tests pass.
+    await TEST_ENGINE.dispose()
 
 
 @pytest_asyncio.fixture

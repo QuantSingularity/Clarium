@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     Column,
@@ -14,7 +15,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
-from .database import Base
+from ..database import Base
+
+# Use JSONB on PostgreSQL (indexable, efficient) but fall back to the generic
+# JSON type on other backends such as SQLite (used by the test suite), which
+# does not understand JSONB and would fail at table creation.
+JSONType = JSON().with_variant(JSONB(), "postgresql")
 
 
 def _now():
@@ -33,7 +39,7 @@ class KYCSubmission(Base):
     document_type = Column(String(64))
     document_number = Column(String(256))
     document_uri = Column(Text)
-    ocr_raw = Column(JSONB)
+    ocr_raw = Column(JSONType)
     ocr_confidence = Column(Float)
     identity_score = Column(Float)
     reviewer_notes = Column(Text)
@@ -46,7 +52,7 @@ class KYCSubmission(Base):
 class AMLCheck(Base):
     __tablename__ = "aml_checks"
 
-    id = Column(BigInteger, primary_key=True)
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
     transaction_id = Column(String(256), nullable=False, index=True)
     user_id = Column(String(256), index=True)
     amount = Column(Numeric(18, 4), nullable=False)
@@ -55,9 +61,9 @@ class AMLCheck(Base):
     destination_country = Column(String(8))
     risk_score = Column(Float, nullable=False, default=0.0)
     flagged = Column(Boolean, nullable=False, default=False, index=True)
-    flag_reasons = Column(JSONB, default=list)
+    flag_reasons = Column(JSONType, default=list)
     pep_match = Column(Boolean, nullable=False, default=False)
-    pep_match_details = Column(JSONB)
+    pep_match_details = Column(JSONType)
     status = Column(String(32), nullable=False, default="clear")
     checked_at = Column(DateTime(timezone=True), default=_now)
     reviewed_at = Column(DateTime(timezone=True))
@@ -67,12 +73,12 @@ class AMLCheck(Base):
 class AuditEvent(Base):
     __tablename__ = "audit_events"
 
-    id = Column(BigInteger, primary_key=True)
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
     entity_type = Column(String(64), nullable=False)
     entity_id = Column(String(256), nullable=False)
     event_type = Column(String(128), nullable=False)
     actor_id = Column(String(256))
-    payload = Column(JSONB, nullable=False, default=dict)
+    payload = Column(JSONType, nullable=False, default=dict)
     ip_address = Column(String(45))  # store as string for simplicity
     prev_hash = Column(String(64))
     this_hash = Column(String(64), nullable=False)
@@ -85,7 +91,7 @@ class WebhookRegistration(Base):
     id = Column(Integer, primary_key=True)
     url = Column(Text, nullable=False)
     secret = Column(String(256))
-    events = Column(JSONB, nullable=False, default=lambda: ["*"])
+    events = Column(JSONType, nullable=False, default=lambda: ["*"])
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), default=_now)
     updated_at = Column(DateTime(timezone=True), default=_now, onupdate=_now)
@@ -94,10 +100,10 @@ class WebhookRegistration(Base):
 class WebhookDelivery(Base):
     __tablename__ = "webhook_deliveries"
 
-    id = Column(BigInteger, primary_key=True)
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
     webhook_id = Column(Integer, nullable=False)
     event_type = Column(String(128), nullable=False)
-    payload = Column(JSONB, nullable=False)
+    payload = Column(JSONType, nullable=False)
     status = Column(String(32), nullable=False, default="pending", index=True)
     attempts = Column(Integer, nullable=False, default=0)
     response_code = Column(Integer)
@@ -112,7 +118,7 @@ class PEPEntry(Base):
 
     id = Column(Integer, primary_key=True)
     full_name = Column(String(512), nullable=False)
-    aliases = Column(JSONB, default=list)
+    aliases = Column(JSONType, default=list)
     country = Column(String(8))
     position = Column(Text)
     risk_level = Column(String(16), nullable=False, default="high")
