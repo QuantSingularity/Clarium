@@ -97,26 +97,27 @@ async def test_aml_invalid_amount(client):
 
 @pytest.mark.asyncio
 async def test_aml_rule_engine_directly(db):
-    """Test the AML service directly for all four rule branches."""
     from src.services.aml_service import run_aml_check
+    from src.services.rule_engine import get_rule_engine
 
-    # Amount trigger only
-    risk, flagged, reasons, pep, _ = await run_aml_check(
-        db, "txn_direct", None, 15000.0, "USD", "US", "US"
-    )
-    assert flagged is True
-    assert any("Amount" in r for r in reasons)
+    async def check(txn, amount, source, destination):
+        return await run_aml_check(
+            db,
+            rulesets={"US": get_rule_engine().get("US")},
+            transaction_id=txn,
+            user_id=None,
+            amount=amount,
+            currency="USD",
+            source_country=source,
+            destination_country=destination,
+        )
 
-    # Geo risk only (small amount, high-risk country)
-    risk2, flagged2, reasons2, _, _ = await run_aml_check(
-        db, "txn_geo_direct", None, 50.0, "USD", "IR", "US"
-    )
-    assert flagged2 is True
-    assert any("Geographic" in r for r in reasons2)
+    large = await check("txn_direct", 15000, "US", "US")
+    assert large.flagged and any("Amount" in r for r in large.flag_reasons)
 
-    # Clean transaction
-    risk3, flagged3, reasons3, _, _ = await run_aml_check(
-        db, "txn_clean_direct", None, 100.0, "USD", "US", "GB"
-    )
-    assert flagged3 is False
-    assert len(reasons3) == 0
+    blocked = await check("txn_geo_direct", 50, "IR", "US")
+    assert blocked.status == "blocked"
+    assert any("Geographic" in r for r in blocked.flag_reasons)
+
+    clean = await check("txn_clean_direct", 100, "US", "GB")
+    assert not clean.flagged and clean.flag_reasons == []

@@ -1,5 +1,7 @@
-# ─── United States - Clarium Jurisdiction Rules ───────────────────────────────
+# --- United States - Clarium Jurisdiction Rules -------------------------------
 jurisdiction: US
+lists: [fatf]
+currency: USD
 effective_date: "2024-01-01"
 last_updated: "2024-11-01"
 authority: "FinCEN / OFAC / SEC"
@@ -47,8 +49,7 @@ kyc_tiers:
 
 required_disclosures:
   - "This service is regulated under the Bank Secrecy Act (BSA)."
-  - "Transactions above $10,000 are reported to FinCEN."
-  - "OFAC screening is performed on all transactions."
+  - "Cash transactions above $10,000 must be reported to FinCEN."
   - "Your information may be shared with law enforcement when required by law."
 
 aml_rules:

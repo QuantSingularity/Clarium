@@ -1,5 +1,7 @@
-# ─── Singapore - Clarium Jurisdiction Rules ───────────────────────────────────
+# --- Singapore - Clarium Jurisdiction Rules -----------------------------------
 jurisdiction: SG
+lists: [fatf]
+currency: SGD
 effective_date: "2024-01-01"
 last_updated: "2024-08-01"
 authority: "MAS (Monetary Authority of Singapore)"

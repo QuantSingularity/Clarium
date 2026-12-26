@@ -1,5 +1,7 @@
-# ─── European Union - Clarium Jurisdiction Rules (6AMLD) ─────────────────────
+# --- European Union - Clarium Jurisdiction Rules (6AMLD) ---------------------
 jurisdiction: EU
+lists: [fatf, eu_high_risk]
+currency: EUR
 effective_date: "2024-01-01"
 last_updated: "2024-09-01"
 authority: "EBA / FATF / National Supervisors"

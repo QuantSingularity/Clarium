@@ -1,6 +1,6 @@
-import React from "react";
+import React, { useId } from "react";
 
-// ── Design tokens ─────────────────────────────────────────────────────────────
+// -- Design tokens -------------------------------------------------------------
 const T = {
   bg: "#0f1117",
   surface: "#1a1f2e",
@@ -15,7 +15,7 @@ const T = {
   blue: "#3b82f6",
 };
 
-// ── Badge ─────────────────────────────────────────────────────────────────────
+// -- Badge ---------------------------------------------------------------------
 const STATUS_COLORS = {
   pending: { bg: "#1e3a5f", color: "#60a5fa" },
   processing: { bg: "#1e3a5f", color: "#93c5fd" },
@@ -24,6 +24,7 @@ const STATUS_COLORS = {
   review: { bg: "#451a03", color: "#fbbf24" },
   clear: { bg: "#064e3b", color: "#34d399" },
   flagged: { bg: "#4c0519", color: "#f87171" },
+  blocked: { bg: "#7f1d1d", color: "#fecaca" },
   under_review: { bg: "#451a03", color: "#fbbf24" },
   escalated: { bg: "#3b0764", color: "#c084fc" },
   cleared: { bg: "#064e3b", color: "#34d399" },
@@ -55,10 +56,11 @@ export function Badge({ status, label }) {
   );
 }
 
-// ── Card ──────────────────────────────────────────────────────────────────────
-export function Card({ children, style = {} }) {
+// -- Card ----------------------------------------------------------------------
+export function Card({ children, style = {}, ...props }) {
   return (
     <div
+      {...props}
       style={{
         background: T.surface,
         border: `1px solid ${T.border}`,
@@ -72,7 +74,7 @@ export function Card({ children, style = {} }) {
   );
 }
 
-// ── StatCard ──────────────────────────────────────────────────────────────────
+// -- StatCard ------------------------------------------------------------------
 export function StatCard({ label, value, color = T.accent, icon }) {
   return (
     <Card style={{ textAlign: "center", flex: 1 }}>
@@ -86,7 +88,7 @@ export function StatCard({ label, value, color = T.accent, icon }) {
   );
 }
 
-// ── Table ─────────────────────────────────────────────────────────────────────
+// -- Table ---------------------------------------------------------------------
 export function Table({ columns, rows, onRowClick }) {
   return (
     <div style={{ overflowX: "auto" }}>
@@ -156,7 +158,7 @@ export function Table({ columns, rows, onRowClick }) {
   );
 }
 
-// ── Button ────────────────────────────────────────────────────────────────────
+// -- Button --------------------------------------------------------------------
 export function Button({
   children,
   onClick,
@@ -191,12 +193,14 @@ export function Button({
   );
 }
 
-// ── Input ─────────────────────────────────────────────────────────────────────
+// -- Input ---------------------------------------------------------------------
 export function Input({ label, ...props }) {
+  const id = useId();
   return (
     <div style={{ marginBottom: "12px" }}>
       {label && (
         <label
+          htmlFor={id}
           style={{
             display: "block",
             fontSize: "12px",
@@ -209,6 +213,7 @@ export function Input({ label, ...props }) {
         </label>
       )}
       <input
+        id={id}
         {...props}
         style={{
           width: "100%",
@@ -225,7 +230,7 @@ export function Input({ label, ...props }) {
   );
 }
 
-// ── Section Header ────────────────────────────────────────────────────────────
+// -- Section Header ------------------------------------------------------------
 export function SectionHeader({ title, subtitle, action }) {
   return (
     <div
@@ -251,7 +256,7 @@ export function SectionHeader({ title, subtitle, action }) {
   );
 }
 
-// ── Spinner ───────────────────────────────────────────────────────────────────
+// -- Spinner -------------------------------------------------------------------
 export function Spinner() {
   return (
     <div style={{ display: "flex", justifyContent: "center", padding: "40px" }}>
@@ -270,7 +275,7 @@ export function Spinner() {
   );
 }
 
-// ── Alert ─────────────────────────────────────────────────────────────────────
+// -- Alert ---------------------------------------------------------------------
 export function Alert({ type = "info", message }) {
   const colors = {
     error: T.red,

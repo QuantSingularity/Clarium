@@ -1,0 +1,4 @@
+# apt versions are not pinned: Debian removes old ones, which breaks builds.
+ignored:
+  - DL3008
+failure-threshold: warning

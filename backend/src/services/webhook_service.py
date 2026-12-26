@@ -1,8 +1,4 @@
-"""
-Clarium Webhook Service
-=======================
-Registers webhooks, queues deliveries, and dispatches with HMAC signing.
-"""
+"""Webhook queuing and HMAC signed delivery."""
 
 import hashlib
 import hmac
@@ -17,110 +13,102 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..models import WebhookDelivery, WebhookRegistration
+from ..security.url_guard import validate_webhook_url
 
 logger = logging.getLogger("clarium.webhook")
 
 
+def _encode(payload: Dict[str, Any]) -> bytes:
+    return json.dumps(payload, sort_keys=True).encode()
+
+
 def _sign_payload(secret: str, payload: Dict[str, Any]) -> str:
-    """Generate HMAC-SHA256 signature for a webhook payload."""
-    body = json.dumps(payload, sort_keys=True).encode()
-    return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.new(secret.encode(), _encode(payload), hashlib.sha256).hexdigest()
+
+
+def _storable(value: str) -> str:
+    """A receiver controls this text. PostgreSQL rejects NUL and lone surrogates."""
+    return value.encode("utf-8", "replace").decode("utf-8").replace("\x00", "")
+
+
+def record_failure(delivery: WebhookDelivery) -> None:
+    """Schedule the next attempt, or give up once the limit is reached."""
+    if delivery.attempts >= settings.webhook_max_retries:
+        delivery.status = "failed"
+        return
+    delay = settings.webhook_retry_backoff_seconds * 2 ** (delivery.attempts - 1)
+    delivery.status = "retrying"
+    delivery.next_retry_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
 
 
 async def queue_event(
-    db: AsyncSession,
-    event_type: str,
-    payload: Dict[str, Any],
+    db: AsyncSession, event_type: str, payload: Dict[str, Any]
 ) -> int:
-    """
-    Find all matching registered webhooks and queue delivery records.
-    Returns number of deliveries queued.
-    """
-    result = await db.execute(
-        select(WebhookRegistration).where(WebhookRegistration.is_active == True)
+    """Queue a delivery for every active webhook subscribed to the event."""
+    webhooks = (
+        (
+            await db.execute(
+                select(WebhookRegistration).where(
+                    WebhookRegistration.is_active.is_(True)
+                )
+            )
+        )
+        .scalars()
+        .all()
     )
-    webhooks = result.scalars().all()
-
     queued = 0
     for webhook in webhooks:
         events = webhook.events or ["*"]
         if "*" in events or event_type in events:
-            delivery = WebhookDelivery(
-                webhook_id=webhook.id,
-                event_type=event_type,
-                payload={
-                    "event": event_type,
-                    "data": payload,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                },
-                status="pending",
+            db.add(
+                WebhookDelivery(
+                    webhook_id=webhook.id,
+                    event_type=event_type,
+                    payload={
+                        "event": event_type,
+                        "data": payload,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    },
+                    status="pending",
+                )
             )
-            db.add(delivery)
             queued += 1
-
     await db.flush()
-    logger.info(f"Queued {queued} webhook deliveries for event: {event_type}")
     return queued
 
 
 async def deliver_webhook(
-    db: AsyncSession,
-    delivery: WebhookDelivery,
-    webhook: WebhookRegistration,
+    db: AsyncSession, delivery: WebhookDelivery, webhook: WebhookRegistration
 ) -> bool:
-    """
-    Attempt to deliver a single webhook. Returns True on success.
-    """
+    """Make one delivery attempt and record the outcome on the delivery."""
     headers = {
         "Content-Type": "application/json",
         "X-Clarium-Event": delivery.event_type,
-        "User-Agent": "Clarium-Webhook/0.1",
+        "User-Agent": "Clarium-Webhook/0.2",
     }
-
     if webhook.secret:
-        sig = _sign_payload(webhook.secret, delivery.payload)
-        headers["X-Clarium-Signature"] = f"sha256={sig}"
+        signature = _sign_payload(webhook.secret, delivery.payload)
+        headers["X-Clarium-Signature"] = f"sha256={signature}"
 
+    delivery.attempts = (delivery.attempts or 0) + 1
     try:
+        await validate_webhook_url(webhook.url)
         async with httpx.AsyncClient(
-            timeout=settings.webhook_timeout_seconds
+            timeout=settings.webhook_timeout_seconds, follow_redirects=False
         ) as client:
-            resp = await client.post(
-                webhook.url,
-                json=delivery.payload,
-                headers=headers,
+            # Send exactly the bytes that were signed.
+            response = await client.post(
+                webhook.url, content=_encode(delivery.payload), headers=headers
             )
-
-        delivery.response_code = resp.status_code
-        delivery.response_body = resp.text[:500]
-        delivery.attempts += 1
-
-        if resp.is_success:
-            delivery.status = "delivered"
-            delivery.delivered_at = datetime.now(timezone.utc)
-            logger.info(
-                f"Webhook delivered: delivery={delivery.id} "
-                f"url={webhook.url} status={resp.status_code}"
-            )
-            return True
-        else:
-            raise httpx.HTTPStatusError(
-                f"Non-2xx: {resp.status_code}", request=None, response=resp
-            )
-
-    except Exception as e:
-        delivery.attempts += 1
-        logger.warning(
-            f"Webhook delivery failed: delivery={delivery.id} "
-            f"url={webhook.url} error={e}"
-        )
-
-        if delivery.attempts >= settings.webhook_max_retries:
-            delivery.status = "failed"
-        else:
-            delivery.status = "retrying"
-            delivery.next_retry_at = datetime.now(timezone.utc) + timedelta(
-                seconds=settings.webhook_retry_backoff_seconds * delivery.attempts
-            )
-
+        delivery.response_code = response.status_code
+        delivery.response_body = _storable(response.text[:500])
+        if not response.is_success:
+            raise ValueError(f"Non 2xx response: {response.status_code}")
+    except Exception as error:  # no receiver may stop the queue
+        logger.warning("Webhook delivery %s failed: %s", delivery.id, error)
+        record_failure(delivery)
         return False
+
+    delivery.status = "delivered"
+    delivery.delivered_at = datetime.now(timezone.utc)
+    return True

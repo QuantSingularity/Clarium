@@ -20,7 +20,7 @@ const NAV = [
   { to: "/rules", icon: Globe, label: "Rules" },
 ];
 
-export default function Layout({ children }) {
+export default function Layout({ children, onSignOut }) {
   return (
     <div style={{ display: "flex", minHeight: "100vh", background: colors.bg }}>
       {/* Sidebar */}
@@ -106,7 +106,21 @@ export default function Layout({ children }) {
             color: colors.muted,
           }}
         >
-          v0.1.0 · {new Date().getFullYear()}
+          <button
+            onClick={onSignOut}
+            style={{
+              background: "none",
+              border: "none",
+              padding: 0,
+              marginBottom: "8px",
+              color: colors.muted,
+              cursor: "pointer",
+              textDecoration: "underline",
+            }}
+          >
+            Sign out
+          </button>
+          <div>v0.2.0</div>
         </div>
       </aside>
 

@@ -1,19 +1,23 @@
 -- Clarium RegTech Compliance Module - Database Schema
 
--- ── KYC ──────────────────────────────────────────────────────────────────────
+-- -- KYC ----------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS kyc_submissions (
     id              SERIAL PRIMARY KEY,
     user_id         VARCHAR(256)  NOT NULL UNIQUE,
     status          VARCHAR(32)   NOT NULL DEFAULT 'pending',
     -- status: pending | processing | verified | rejected | review
-    full_name       VARCHAR(512),
-    date_of_birth   DATE,
+    full_name       TEXT,
+    date_of_birth   TEXT,
     nationality     VARCHAR(8),     -- ISO 3166-1 alpha-2
     document_type   VARCHAR(64),    -- passport | national_id | driving_license
-    document_number VARCHAR(256),
+    document_number TEXT,
     document_uri    TEXT,           -- path to uploaded file
-    ocr_raw         JSONB,          -- raw OCR output
+    jurisdiction    VARCHAR(8)    NOT NULL DEFAULT 'US',
+    ocr_raw         TEXT,          -- raw OCR output
+    document_fingerprint VARCHAR(64),
+    file_digest     VARCHAR(64),
+    fraud_signals   JSON,
     ocr_confidence  FLOAT,
     identity_score  FLOAT,          -- computed composite score 0-1
     reviewer_notes  TEXT,
@@ -23,10 +27,14 @@ CREATE TABLE IF NOT EXISTS kyc_submissions (
     rejected_at     TIMESTAMPTZ
 );
 
+CREATE INDEX IF NOT EXISTS ix_kyc_document_fingerprint
+    ON kyc_submissions(document_fingerprint);
+CREATE INDEX IF NOT EXISTS ix_kyc_file_digest ON kyc_submissions(file_digest);
+
 CREATE INDEX IF NOT EXISTS idx_kyc_status  ON kyc_submissions(status);
 CREATE INDEX IF NOT EXISTS idx_kyc_user    ON kyc_submissions(user_id);
 
--- ── AML ──────────────────────────────────────────────────────────────────────
+-- -- AML ----------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS aml_checks (
     id                  BIGSERIAL PRIMARY KEY,
@@ -36,46 +44,61 @@ CREATE TABLE IF NOT EXISTS aml_checks (
     currency            VARCHAR(8)   NOT NULL DEFAULT 'USD',
     source_country      VARCHAR(8),
     destination_country VARCHAR(8),
+    sender_name         TEXT,
+    counterparty_name   TEXT,
+    jurisdiction        VARCHAR(64)   NOT NULL DEFAULT 'US',
+    amount_usd          NUMERIC(18,4),
+    pep_screened        BOOLEAN      NOT NULL DEFAULT FALSE,
     risk_score          FLOAT        NOT NULL DEFAULT 0,
     flagged             BOOLEAN      NOT NULL DEFAULT FALSE,
     flag_reasons        JSONB        DEFAULT '[]',
     pep_match           BOOLEAN      NOT NULL DEFAULT FALSE,
-    pep_match_details   JSONB,
+    pep_match_details   TEXT,
     status              VARCHAR(32)  NOT NULL DEFAULT 'clear',
-    -- status: clear | flagged | under_review | escalated | cleared
+    -- status: clear | flagged | blocked | under_review | escalated | cleared
     checked_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     reviewed_at         TIMESTAMPTZ,
     reviewer_id         VARCHAR(256)
 );
 
-CREATE INDEX IF NOT EXISTS idx_aml_transaction ON aml_checks(transaction_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_aml_transaction ON aml_checks(transaction_id);
 CREATE INDEX IF NOT EXISTS idx_aml_user        ON aml_checks(user_id);
 CREATE INDEX IF NOT EXISTS idx_aml_flagged     ON aml_checks(flagged, checked_at DESC);
 
--- ── Audit Trail (immutable, hash-chained) ─────────────────────────────────────
+-- -- Audit Trail (tamper evident) -------------------------------------
 
 CREATE TABLE IF NOT EXISTS audit_events (
+    chain_id        SMALLINT    NOT NULL,
     id              BIGSERIAL PRIMARY KEY,
     entity_type     VARCHAR(64)  NOT NULL,   -- kyc | aml | webhook | admin
     entity_id       VARCHAR(256) NOT NULL,
     event_type      VARCHAR(128) NOT NULL,   -- e.g. kyc.submitted, aml.flagged
     actor_id        VARCHAR(256),            -- user or service that caused event
     payload         JSONB        NOT NULL DEFAULT '{}',
-    ip_address      INET,
-    prev_hash       VARCHAR(64),             -- SHA-256 of previous row (chain)
-    this_hash       VARCHAR(64) NOT NULL,    -- SHA-256 of this row content
+    ip_address      VARCHAR(45),
+    prev_hash       VARCHAR(64),             -- hash of the previous event
+    this_hash       VARCHAR(64) NOT NULL,    -- HMAC-SHA256 of this event
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_entity   ON audit_events(entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_audit_created  ON audit_events(created_at DESC);
 
--- ── Webhook Registrations ─────────────────────────────────────────────────────
+-- One row per audit chain. The API creates them at startup because their HMAC
+-- needs SECRET_KEY.
+CREATE TABLE IF NOT EXISTS audit_chain_head (
+    id              INT PRIMARY KEY,
+    event_count     BIGINT      NOT NULL DEFAULT 0,
+    last_hash       VARCHAR(64),
+    head_mac        VARCHAR(64) NOT NULL
+);
+
+-- -- Webhook Registrations -----------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS webhook_registrations (
     id              SERIAL PRIMARY KEY,
     url             TEXT         NOT NULL,
-    secret          VARCHAR(256),            -- HMAC secret for signature
+    secret          TEXT,            -- HMAC secret for signature
     events          JSONB        NOT NULL DEFAULT '["*"]',
     -- e.g. ["kyc.verified","kyc.rejected"] or ["*"] for all
     is_active       BOOLEAN      NOT NULL DEFAULT TRUE,
@@ -100,7 +123,7 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 
 CREATE INDEX IF NOT EXISTS idx_delivery_status ON webhook_deliveries(status, next_retry_at);
 
--- ── PEP List (Politically Exposed Persons) ────────────────────────────────────
+-- -- PEP List (Politically Exposed Persons) ------------------------------------
 
 CREATE TABLE IF NOT EXISTS pep_list (
     id              SERIAL PRIMARY KEY,
@@ -114,12 +137,3 @@ CREATE TABLE IF NOT EXISTS pep_list (
 );
 
 CREATE INDEX IF NOT EXISTS idx_pep_name ON pep_list USING gin(to_tsvector('english', full_name));
-
--- ── Seed PEP list with sample entries ────────────────────────────────────────
-INSERT INTO pep_list (full_name, aliases, country, position, risk_level, source) VALUES
-  ('John Doe',    '["J. Doe", "Johnny Doe"]',         'US', 'Former Minister of Finance',     'high',   'UN Sanctions List'),
-  ('Jane Smith',  '["J. Smith"]',                     'UK', 'Current Deputy Governor',        'medium', 'HM Treasury'),
-  ('Carlos Ruiz', '["C. Ruiz", "Carlos R."]',         'MX', 'Former State Governor',          'high',   'OFAC SDN List'),
-  ('Li Wei',      '["Wei Li", "L. Wei"]',             'CN', 'Senior Party Official',          'high',   'EU Sanctions'),
-  ('Ahmed Hassan','["A. Hassan", "Ahmed H."]',        'EG', 'Former Central Bank Director',   'medium', 'FATF List')
-ON CONFLICT DO NOTHING;

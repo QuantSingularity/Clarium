@@ -12,10 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-if [ ! -f .env ]; then
-  cp .env.example .env
-  echo "Created .env from .env.example"
-fi
+bash scripts/init_env.sh
 
 case "${1:-up}" in
   --down)   docker compose down ;;
@@ -25,7 +22,7 @@ case "${1:-up}" in
     cd backend
     python3 -m venv .venv 2>/dev/null || true
     . .venv/bin/activate
-    pip install -q -r requirements.txt aiosqlite
+    pip install -q -r requirements-dev.txt
     pytest -q
     ;;
   up|*)

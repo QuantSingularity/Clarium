@@ -111,7 +111,7 @@ export default function AuditPage() {
     <div>
       <SectionHeader
         title="Audit Log"
-        subtitle="Immutable, hash-chained compliance event log"
+        subtitle="Tamper evident compliance event log"
         action={
           <Button
             size="sm"
@@ -119,7 +119,7 @@ export default function AuditPage() {
             onClick={verifyChain}
             disabled={checking}
           >
-            {checking ? "Verifying…" : "🔐 Verify Chain"}
+            {checking ? "Verifying…" : "Verify Chain"}
           </Button>
         }
       />
@@ -130,8 +130,8 @@ export default function AuditPage() {
           type={chainOk.valid ? "success" : "error"}
           message={
             chainOk.valid
-              ? `✓ Chain integrity verified - ${chainOk.checked} events checked, no tampering detected.`
-              : `⚠ Chain integrity FAILED - ${chainOk.violations.length} violations detected! Evidence of tampering.`
+              ? `Chain integrity verified - ${chainOk.checked} events checked, no tampering detected.`
+              : `Chain integrity FAILED - ${chainOk.violations.length} violations detected! Evidence of tampering.`
           }
         />
       )}
@@ -177,7 +177,7 @@ export default function AuditPage() {
             {rows.length} events
           </span>
           <Button size="sm" variant="ghost" onClick={loadRecent}>
-            ↻ Refresh
+            Refresh
           </Button>
         </div>
         {loading ? <Spinner /> : <Table columns={columns} rows={rows} />}

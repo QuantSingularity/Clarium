@@ -6,17 +6,19 @@ POST /admin/pep      - Add PEP entry
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import get_db
 from ..models import AMLCheck, AuditEvent, KYCSubmission, PEPEntry
+from ..schemas import PEPCreateRequest
+from ..security.auth import Principal, require_admin
+from ..services.audit_service import log_event
+from .dependencies import client_ip
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_admin)])
 
 
 @router.get("/stats")
@@ -36,10 +38,10 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
     # AML counts
     aml_total = await db.execute(select(func.count(AMLCheck.id)))
     aml_flag = await db.execute(
-        select(func.count(AMLCheck.id)).where(AMLCheck.flagged == True)
+        select(func.count(AMLCheck.id)).where(AMLCheck.flagged.is_(True))
     )
     aml_pep = await db.execute(
-        select(func.count(AMLCheck.id)).where(AMLCheck.pep_match == True)
+        select(func.count(AMLCheck.id)).where(AMLCheck.pep_match.is_(True))
     )
 
     # Audit events in last 24h
@@ -71,7 +73,7 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
 
 @router.get("/pep/list")
 async def list_pep(
-    limit: int = 100,
+    limit: int = Query(100, ge=1, le=1000),
     db: AsyncSession = Depends(get_db),
 ):
     """View the current PEP (Politically Exposed Persons) list."""
@@ -94,37 +96,48 @@ async def list_pep(
     ]
 
 
-class PEPCreateRequest(BaseModel):
-    full_name: str
-    aliases: List[str] = []
-    country: Optional[str] = None
-    position: Optional[str] = None
-    risk_level: str = "high"
-    source: Optional[str] = None
-
-
 @router.post("/pep", status_code=201)
-async def add_pep_entry(body: PEPCreateRequest, db: AsyncSession = Depends(get_db)):
+async def add_pep_entry(
+    body: PEPCreateRequest,
+    request: Request,
+    admin: Principal = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
     """Add an entry to the PEP list."""
-    entry = PEPEntry(
-        full_name=body.full_name,
-        aliases=body.aliases,
-        country=body.country,
-        position=body.position,
-        risk_level=body.risk_level,
-        source=body.source,
-    )
+    entry = PEPEntry(**body.model_dump())
     db.add(entry)
+    await db.flush()
+    await log_event(
+        db,
+        entity_type="admin",
+        entity_id=f"pep:{entry.id}",
+        event_type="pep.added",
+        payload={"full_name": entry.full_name},
+        actor_id=admin.name,
+        ip_address=client_ip(request),
+    )
     await db.commit()
-    await db.refresh(entry)
     return {"id": entry.id, "full_name": entry.full_name, "status": "added"}
 
 
 @router.delete("/pep/{pep_id}", status_code=204)
-async def remove_pep_entry(pep_id: int, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(PEPEntry).where(PEPEntry.id == pep_id))
-    entry = result.scalar_one_or_none()
+async def remove_pep_entry(
+    pep_id: int,
+    request: Request,
+    admin: Principal = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    entry = await db.get(PEPEntry, pep_id)
     if not entry:
         raise HTTPException(404, f"PEP entry #{pep_id} not found")
     await db.delete(entry)
+    await log_event(
+        db,
+        entity_type="admin",
+        entity_id=f"pep:{pep_id}",
+        event_type="pep.removed",
+        payload={"full_name": entry.full_name},
+        actor_id=admin.name,
+        ip_address=client_ip(request),
+    )
     await db.commit()

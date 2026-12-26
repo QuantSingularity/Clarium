@@ -1,5 +1,7 @@
-# ─── United Kingdom - Clarium Jurisdiction Rules ──────────────────────────────
+# --- United Kingdom - Clarium Jurisdiction Rules ------------------------------
 jurisdiction: GB
+lists: [fatf]
+currency: GBP
 effective_date: "2024-01-01"
 last_updated: "2024-10-01"
 authority: "FCA / HMRC / NCA"
@@ -7,7 +9,7 @@ authority: "FCA / HMRC / NCA"
 transaction_limits:
   max_single_transaction: 40000 # GBP
   daily_aggregate_limit: 85000 # GBP - FCA payment institution limit
-  cash_reporting_threshold: 7500 # GBP - HMRC threshold
+  cash_reporting_threshold: 7500 # GBP - internal control, stricter than the GBP 10,000 in law
   international_wire_limit: 20000 # GBP - enhanced checks required
 
 age_gate:
@@ -52,10 +54,9 @@ required_disclosures:
   - "You have the right to access data held about you under the DPA 2018."
 
 aml_rules:
-  sar_threshold: 3000 # GBP - Suspicious Activity Report
   structuring_detection: true
   pep_enhanced_due_diligence: true
-  sanctions_screening: true # OFSI sanctions list
+  sanctions_screening: false # NOT IMPLEMENTED: see COMPLIANCE_REVIEW.md
 
 geographic_restrictions:
   blocked_countries: [KP, IR, SY, BY, RU]

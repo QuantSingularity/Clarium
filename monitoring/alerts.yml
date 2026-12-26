@@ -1,0 +1,97 @@
+groups:
+  - name: clarium-availability
+    rules:
+      - alert: ClariumTargetDown
+        expr: up{job=~"clarium-.*"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }} is not responding"
+
+      - alert: ClariumServerErrors
+        expr: >-
+          sum(rate(clarium_http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(clarium_http_requests_total[5m])) > 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "More than 5% of API requests are failing"
+
+      - alert: ClariumSlowRequests
+        expr: >-
+          histogram_quantile(0.95, sum by (le, route) (
+            rate(clarium_http_request_duration_seconds_bucket{route!~".*(upload|verify).*"}[5m])
+          )) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "95th percentile latency above 1s on {{ $labels.route }}"
+
+  - name: clarium-integrity
+    rules:
+      - alert: ClariumAuditLogInvalid
+        expr: clarium_audit_chain_valid == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "The audit log failed verification. Possible tampering."
+
+      - alert: ClariumAuditVerificationStale
+        expr: time() - clarium_audit_last_verified_timestamp_seconds > 3600
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "The audit log has not verified for over an hour"
+
+  - name: clarium-operations
+    rules:
+      - alert: ClariumAuthFailureSpike
+        expr: sum(increase(clarium_auth_failures_total[5m])) > 20
+        labels: { severity: warning }
+        annotations:
+          summary: "Many rejected API keys"
+
+      - alert: ClariumRateLimiterDown
+        expr: sum(increase(clarium_redis_errors_total[5m])) > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Redis errors: rate limiting is failing open"
+
+      - alert: ClariumOcrUnavailable
+        expr: sum(increase(clarium_ocr_failures_total{reason="unavailable"}[10m])) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Documents cannot be processed"
+
+      - alert: ClariumTamperSignalSpike
+        expr: sum(increase(clarium_fraud_signals_total{signal!="mrz_not_read"}[15m])) > 3
+        labels: { severity: warning }
+        annotations:
+          summary: "Several submissions show reuse or tamper signals"
+
+      - alert: ClariumWebhooksFailing
+        expr: delta(clarium_webhook_deliveries{status="failed"}[15m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Webhook deliveries are being abandoned"
+
+      - alert: ClariumReviewBacklog
+        expr: clarium_kyc_oldest_review_age_seconds > 86400
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "A KYC application has waited over a day for review"
+
+      - alert: ClariumExchangeRatesFailing
+        expr: sum(increase(clarium_fx_refresh_failures_total[1h])) >= 3
+        labels: { severity: warning }
+        annotations:
+          summary: "The exchange rate feed is failing"
+
+      - alert: ClariumRulesUnapproved
+        expr: clarium_rules_unapproved > 0
+        for: 5m
+        labels: { severity: info }
+        annotations:
+          summary: "{{ $value }} rule sets lack compliance approval"

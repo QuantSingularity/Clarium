@@ -7,24 +7,33 @@ POST /rules/check/age             - Check age gate for jurisdiction
 POST /rules/reload                - Hot-reload rules from disk (admin)
 """
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 
 from ..schemas import JurisdictionRulesResponse
+from ..security.auth import require_admin, require_service
+from ..services.currency import ensure_rates
 from ..services.rule_engine import get_rule_engine
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_service)])
 
 
 class TransactionCheckRequest(BaseModel):
     jurisdiction: str
-    amount: float
+    amount: float = Field(..., gt=0, le=1e12, allow_inf_nan=False)
     currency: str = "USD"
 
 
 class AgeCheckRequest(BaseModel):
     jurisdiction: str
-    age_years: float
+    age_years: float = Field(..., ge=0, le=130, allow_inf_nan=False)
+
+
+def _require_rules(code: str):
+    engine = get_rule_engine()
+    if not engine.get(code):
+        raise HTTPException(404, f"No rules defined for jurisdiction '{code}'")
+    return engine
 
 
 @router.get("/", summary="List all loaded jurisdictions")
@@ -51,7 +60,8 @@ async def get_rules(jurisdiction: str):
 @router.post("/check/transaction")
 async def check_transaction(body: TransactionCheckRequest):
     """Check whether a transaction amount is permitted under jurisdiction rules."""
-    engine = get_rule_engine()
+    engine = _require_rules(body.jurisdiction)
+    await ensure_rates()
     result = engine.check_transaction_limit(
         body.jurisdiction, body.amount, body.currency
     )
@@ -66,14 +76,14 @@ async def check_transaction(body: TransactionCheckRequest):
 @router.post("/check/age")
 async def check_age(body: AgeCheckRequest):
     """Check whether a user meets the age gate for a jurisdiction."""
-    engine = get_rule_engine()
+    engine = _require_rules(body.jurisdiction)
     result = engine.check_age_gate(body.jurisdiction, body.age_years)
     result["jurisdiction"] = body.jurisdiction.upper()
     result["age_years"] = body.age_years
     return result
 
 
-@router.post("/reload", status_code=200)
+@router.post("/reload", dependencies=[Depends(require_admin)])
 async def reload_rules():
     """Hot-reload jurisdiction rules from disk without restarting the service."""
     engine = get_rule_engine()

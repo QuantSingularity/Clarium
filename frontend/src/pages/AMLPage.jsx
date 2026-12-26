@@ -12,6 +12,13 @@ import {
 } from "../components/UI";
 import { format } from "date-fns";
 
+// Mirrors the case transitions enforced by the API.
+const ACTIONS = [
+  ["under_review", "Mark Under Review", ["flagged", "escalated"]],
+  ["escalated", "Escalate", ["flagged", "under_review", "blocked"]],
+  ["cleared", "Clear", ["flagged", "under_review", "escalated"]],
+];
+
 export default function AMLPage() {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -120,7 +127,7 @@ export default function AMLPage() {
           All checks
         </Button>
         <Button size="sm" variant="ghost" onClick={() => load()}>
-          ↻ Refresh
+          Refresh
         </Button>
       </Card>
 
@@ -196,11 +203,17 @@ export default function AMLPage() {
                 {selected.destination_country || "-"}
               </div>
               <div>
+                <span style={{ color: colors.muted }}>Rules:</span>{" "}
+                {selected.jurisdiction}
+              </div>
+              <div>
                 <span style={{ color: colors.muted }}>PEP Match:</span>{" "}
                 {selected.pep_match ? (
                   <Badge status="high" label="YES" />
                 ) : (
-                  "No"
+                  <span>
+                    {selected.pep_screened ? "No" : "Not screened (no name)"}
+                  </span>
                 )}
               </div>
               <div>
@@ -242,32 +255,19 @@ export default function AMLPage() {
             )}
 
             <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => handleStatusUpdate(selected.id, "under_review")}
-                disabled={updating}
-              >
-                Mark Under Review
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => handleStatusUpdate(selected.id, "escalated")}
-                disabled={updating}
-                style={{ color: colors.yellow }}
-              >
-                Escalate
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => handleStatusUpdate(selected.id, "cleared")}
-                disabled={updating}
-                style={{ color: colors.green }}
-              >
-                Clear
-              </Button>
+              {ACTIONS.filter(([, , from]) =>
+                from.includes(selected.status),
+              ).map(([status, label]) => (
+                <Button
+                  key={status}
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => handleStatusUpdate(selected.id, status)}
+                  disabled={updating}
+                >
+                  {label}
+                </Button>
+              ))}
               <Button
                 size="sm"
                 variant="ghost"

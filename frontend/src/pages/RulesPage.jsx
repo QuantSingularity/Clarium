@@ -59,7 +59,7 @@ export default function RulesPage() {
             onClick={handleReload}
             disabled={reloading}
           >
-            {reloading ? "Reloading…" : "↻ Hot-reload"}
+            {reloading ? "Reloading…" : "Reload rules"}
           </Button>
         }
       />
@@ -99,7 +99,7 @@ export default function RulesPage() {
                   transition: "all 0.1s",
                 }}
               >
-                🌍 {code}
+                {code}
               </div>
             ))
           )}
