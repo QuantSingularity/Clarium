@@ -7,8 +7,10 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir pip==26.2.2 setuptools==84.2.1 wheel==0.48.0 && \
-    pip install --no-cache-dir -r requirements.txt
+# The installers are only needed here. pip bundles its own copies of urllib3,
+# msgpack and setuptools, which would otherwise ship, unused, in the image.
+RUN pip install --no-cache-dir -r requirements.txt && \
+    pip uninstall -y setuptools wheel pip
 
 COPY src/ ./src/
 
