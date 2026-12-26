@@ -1,0 +1,11 @@
+# FATF public statements. Update after each plenary (February, June, October).
+source: https://www.fatf-gafi.org/en/countries/black-and-grey-lists.html
+as_of: "2026-10-30"
+apply:
+  call_for_action: high_risk_countries
+  increased_monitoring: enhanced_monitoring
+countries:
+  call_for_action: [KP, IR, MM]
+  # FATF does not require enhanced due diligence for these, so they only add risk.
+  increased_monitoring:
+    [AO, BO, BA, CM, HT, IQ, KE, KW, LA, LB, NP, PG, SS, SY, VE, VN, VG, YE]

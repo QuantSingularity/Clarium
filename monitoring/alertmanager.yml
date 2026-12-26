@@ -1,0 +1,19 @@
+route:
+  receiver: operators
+  group_by: [alertname]
+  group_wait: 30s
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="info"']
+      receiver: quiet
+    - matchers: ['severity="critical"']
+      receiver: operators
+      group_wait: 10s
+      repeat_interval: 1h
+
+receivers:
+  - name: quiet
+  - name: operators
+    webhook_configs:
+      # Set ALERT_WEBHOOK_URL in .env, then run scripts/init_env.sh.
+      - url_file: /etc/alertmanager/webhook_url

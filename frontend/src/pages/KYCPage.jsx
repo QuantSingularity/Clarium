@@ -46,6 +46,30 @@ export default function KYCPage() {
     load();
   }, []);
 
+  // Fetched with the API key, then saved, so the key never appears in a URL.
+  const downloadDocument = async () => {
+    setError(null);
+    try {
+      const { data } = await kycApi.document(selected.user_id);
+      const extension =
+        { "image/jpeg": "jpg", "image/png": "png", "application/pdf": "pdf" }[
+          data.type
+        ] || "bin";
+      const url = URL.createObjectURL(data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${selected.user_id}.${extension}`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(
+        e.response?.status === 404
+          ? "No document has been uploaded for this applicant."
+          : "Could not download the document.",
+      );
+    }
+  };
+
   const handleReview = async () => {
     if (!selected) return;
     setReviewing(true);
@@ -62,6 +86,11 @@ export default function KYCPage() {
       setReviewing(false);
     }
   };
+
+  const reasons = [
+    ...(selected?.fraud_signals || []),
+    ...(selected?.review_flags || []),
+  ];
 
   const columns = [
     { key: "user_id", label: "User ID" },
@@ -122,7 +151,7 @@ export default function KYCPage() {
           ))}
         </div>
         <Button size="sm" variant="ghost" onClick={() => load()}>
-          ↻ Refresh
+          Refresh
         </Button>
       </Card>
 
@@ -137,6 +166,7 @@ export default function KYCPage() {
             onRowClick={(row) => {
               setSelected(row);
               setReviewStatus("verified");
+              setError(null);
               setReviewNotes("");
             }}
           />
@@ -203,38 +233,55 @@ export default function KYCPage() {
               </div>
             </div>
 
-            <div style={{ marginBottom: "12px" }}>
-              <label
-                style={{
-                  fontSize: "12px",
-                  color: colors.muted,
-                  fontWeight: 500,
-                  display: "block",
-                  marginBottom: "6px",
-                }}
-              >
-                Decision
-              </label>
-              <div style={{ display: "flex", gap: "8px" }}>
-                {["verified", "rejected", "review"].map((s) => (
-                  <Button
-                    key={s}
-                    size="sm"
-                    variant={reviewStatus === s ? "primary" : "ghost"}
-                    onClick={() => setReviewStatus(s)}
-                  >
-                    {s}
-                  </Button>
-                ))}
-              </div>
-            </div>
+            {reasons.length > 0 && (
+              <Alert
+                type="error"
+                message={`Check carefully: ${reasons
+                  .map((reason) => reason.replaceAll("_", " "))
+                  .join(", ")}`}
+              />
+            )}
 
-            <Input
-              label="Reviewer Notes"
-              placeholder="Optional notes for this decision…"
-              value={reviewNotes}
-              onChange={(e) => setReviewNotes(e.target.value)}
-            />
+            {selected.status === "review" ? (
+              <>
+                <div style={{ marginBottom: "12px" }}>
+                  <label
+                    style={{
+                      fontSize: "12px",
+                      color: colors.muted,
+                      fontWeight: 500,
+                      display: "block",
+                      marginBottom: "6px",
+                    }}
+                  >
+                    Decision
+                  </label>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    {["verified", "rejected"].map((s) => (
+                      <Button
+                        key={s}
+                        size="sm"
+                        variant={reviewStatus === s ? "primary" : "ghost"}
+                        onClick={() => setReviewStatus(s)}
+                      >
+                        {s}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+
+                <Input
+                  label="Reviewer Notes"
+                  placeholder="Optional notes for this decision…"
+                  value={reviewNotes}
+                  onChange={(e) => setReviewNotes(e.target.value)}
+                />
+              </>
+            ) : (
+              <p style={{ fontSize: "13px", color: colors.muted }}>
+                Only applications in review can be decided.
+              </p>
+            )}
 
             <div
               style={{
@@ -247,9 +294,16 @@ export default function KYCPage() {
               <Button variant="ghost" onClick={() => setSelected(null)}>
                 Cancel
               </Button>
-              <Button onClick={handleReview} disabled={reviewing}>
-                {reviewing ? "Saving…" : "Submit Decision"}
-              </Button>
+              {selected.status !== "pending" && (
+                <Button variant="ghost" onClick={downloadDocument}>
+                  Download document
+                </Button>
+              )}
+              {selected.status === "review" && (
+                <Button onClick={handleReview} disabled={reviewing}>
+                  {reviewing ? "Saving…" : "Submit Decision"}
+                </Button>
+              )}
             </div>
           </Card>
         </div>

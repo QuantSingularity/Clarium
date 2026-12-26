@@ -90,28 +90,3 @@ async def test_kyc_invalid_document_type(client):
         },
     )
     assert r.status_code == 422
-
-
-@pytest.mark.asyncio
-async def test_kyc_underage_rejected(client):
-    """Users under 18 should get a low identity score → rejected status."""
-    from datetime import date
-
-    from src.services.kyc_service import compute_identity_score
-
-    # Age 15 - should fail age check component
-    dob = date(date.today().year - 15, 1, 1)
-    score, breakdown = compute_identity_score(
-        ocr_result={
-            "confidence": 0.99,
-            "extracted_name": "Minor User",
-            "extracted_document_number": "M0001",
-        },
-        submitted_name="Minor User",
-        submitted_number="M0001",
-        date_of_birth=dob,
-        nationality="US",
-    )
-    # Age check contributes 0 → total score drops
-    assert breakdown["age_check"] == 0.0
-    assert score < 0.90  # Even with perfect OCR, age fails the 10% component

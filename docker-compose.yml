@@ -1,6 +1,4 @@
-version: "3.9"
-
-# ─── Clarium - RegTech Compliance Module ──────────────────────────────────────
+# --- Clarium - RegTech Compliance Module --------------------------------------
 
 networks:
   clarium-net:
@@ -10,30 +8,31 @@ volumes:
   postgres_data:
   redis_data:
   uploads_data:
+  prometheus_data:
 
 services:
-  # ── PostgreSQL ────────────────────────────────────────────────────────────────
+  # -- PostgreSQL ----------------------------------------------------------------
   postgres:
     image: postgres:15-alpine
     container_name: clarium-postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-clarium}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-clarium_secret}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init_env.sh first}
       POSTGRES_DB: ${POSTGRES_DB:-clarium}
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     networks:
       - clarium-net
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U clarium"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U clarium"]
       interval: 10s
       timeout: 5s
       retries: 5
 
-  # ── Redis (rate limiting + caching) ───────────────────────────────────────────
+  # -- Redis (rate limiting + caching) -------------------------------------------
   redis:
     image: redis:7-alpine
     container_name: clarium-redis
@@ -41,7 +40,7 @@ services:
     volumes:
       - redis_data:/data
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     networks:
       - clarium-net
     healthcheck:
@@ -50,18 +49,19 @@ services:
       timeout: 5s
       retries: 5
 
-  # ── Clarium API (FastAPI backend) ─────────────────────────────────────────────
+  # -- Clarium API (FastAPI backend) ---------------------------------------------
   api:
     build:
       context: ./backend
       dockerfile: Dockerfile
+    image: clarium-backend:local
     container_name: clarium-api
     env_file: .env
     volumes:
       - uploads_data:/app/uploads
       - ./rules:/app/rules
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -76,11 +76,10 @@ services:
       timeout: 5s
       retries: 5
 
-  # ── Webhook worker (background delivery) ──────────────────────────────────────
+  # -- Webhook worker (background delivery) --------------------------------------
   webhook-worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    image: clarium-backend:local # built by the api service
+    pull_policy: never
     container_name: clarium-webhook-worker
     env_file: .env
     command: python -m src.workers.webhook_worker
@@ -91,22 +90,55 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      api:
+        condition: service_healthy
     networks:
       - clarium-net
     restart: unless-stopped
 
-  # ── React Admin Dashboard ──────────────────────────────────────────────────────
+  # -- React Admin Dashboard ------------------------------------------------------
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+    image: clarium-frontend:local
     container_name: clarium-frontend
-    environment:
-      - VITE_API_URL=http://localhost:8000
     ports:
-      - "3000:80"
+      - "127.0.0.1:3000:80"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    networks:
+      - clarium-net
+    restart: unless-stopped
+
+  # -- Monitoring (docker compose --profile monitoring up) -----------------------
+  prometheus:
+    image: prom/prometheus:v3.15.1
+    profiles: [monitoring]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.path=/prometheus
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./monitoring/secrets/metrics_token:/etc/prometheus/metrics_token:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks:
+      - clarium-net
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.34.2
+    profiles: [monitoring]
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./monitoring/secrets/alert_webhook_url:/etc/alertmanager/webhook_url:ro
+    ports:
+      - "127.0.0.1:9093:9093"
     networks:
       - clarium-net
     restart: unless-stopped

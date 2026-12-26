@@ -1,0 +1,5 @@
+# Sign-off by a qualified compliance reviewer. Production will not use a rule set
+# without a matching entry. Written by:
+#   python -m src.tools.approve_rules US --reviewer "Full Name"
+# Any change to a rule file or an applied list voids the approval.
+{}

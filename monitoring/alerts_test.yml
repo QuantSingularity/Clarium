@@ -1,0 +1,56 @@
+# promtool test rules monitoring/alerts_test.yml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'up{job="clarium-api"}'
+        values: "1 1 0 0 0 0"
+      - series: "clarium_audit_chain_valid"
+        values: "1 1 0 0 0 0"
+      - series: "clarium_audit_last_verified_timestamp_seconds"
+        values: "0 60 60 60 60 60"
+      - series: "clarium_auth_failures_total"
+        values: "0 0 30 60 90 120"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ClariumAuditLogInvalid
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ClariumAuditLogInvalid
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "The audit log failed verification. Possible tampering."
+      - eval_time: 5m
+        alertname: ClariumTargetDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: clarium-api }
+            exp_annotations:
+              summary: "clarium-api is not responding"
+      - eval_time: 5m
+        alertname: ClariumAuthFailureSpike
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Many rejected API keys"
+
+  - interval: 1m
+    input_series:
+      - series: 'clarium_http_requests_total{status="200", route="/aml/check"}'
+        values: "0+100x20"
+      - series: 'clarium_http_requests_total{status="500", route="/aml/check"}'
+        values: "0+1x20"
+      - series: 'clarium_webhook_deliveries{status="failed"}'
+        values: "4x20"
+    alert_rule_test:
+      # 1% errors and old failures that are not growing must stay quiet
+      - eval_time: 20m
+        alertname: ClariumServerErrors
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ClariumWebhooksFailing
+        exp_alerts: []

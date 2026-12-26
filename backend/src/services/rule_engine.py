@@ -1,118 +1,173 @@
 """
 Clarium Jurisdiction Rule Engine
-=================================
-Loads per-country compliance rules from YAML files and exposes them for enforcement.
-Rules cover: transaction limits, disclosure requirements, age gates, KYC tiers.
+
+Loads one YAML file per jurisdiction and merges the country lists it names from
+../lists. Lists only ever add countries. Each worker process re-reads the files
+when they change. A file that fails to load keeps its previous rules.
+
+With approval required, a rule set is used only if ../approvals.yaml holds the
+digest of exactly that effective content.
 """
 
+import hashlib
+import json
 import logging
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
 from ..config import settings
+from .currency import convert
 
 logger = logging.getLogger("clarium.rules")
 
 
-class JurisdictionRuleEngine:
-    """
-    Loads and caches jurisdiction rules from YAML files.
-    File naming: {rules_dir}/{jurisdiction}.yaml  e.g. US.yaml, GB.yaml
-    """
+def rules_digest(rules: Dict) -> str:
+    """Fingerprint of the effective rules, including merged lists."""
+    canonical = json.dumps(rules, sort_keys=True, default=str)
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
+
+def _read_yaml(path: str) -> Dict:
+    with open(path) as handle:
+        data = yaml.safe_load(handle)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} must contain a mapping")
+    return data
+
+
+class JurisdictionRuleEngine:
     def __init__(self, rules_dir: str):
         self.rules_dir = rules_dir
+        root = os.path.dirname(os.path.abspath(rules_dir))
+        self.lists_dir = os.path.join(root, "lists")
+        self.approvals_path = os.path.join(root, "approvals.yaml")
         self._cache: Dict[str, Dict] = {}
-        self._load_all()
+        self.unapproved: List[str] = []
+        self._signature: Tuple = ()
+        self.reload()
 
-    def _load_all(self):
-        if not os.path.isdir(self.rules_dir):
-            logger.warning(f"Rules directory not found: {self.rules_dir}")
-            return
-        for fname in os.listdir(self.rules_dir):
-            if fname.endswith((".yaml", ".yml")):
-                code = fname.split(".")[0].upper()
-                self._load(code, os.path.join(self.rules_dir, fname))
+    def _scan(self) -> Tuple:
+        files = []
+        for directory in (self.rules_dir, self.lists_dir):
+            if os.path.isdir(directory):
+                files += [
+                    (entry.path, entry.stat().st_mtime_ns)
+                    for entry in os.scandir(directory)
+                    if entry.name.endswith((".yaml", ".yml"))
+                ]
+        if os.path.isfile(self.approvals_path):
+            files.append(
+                (self.approvals_path, os.stat(self.approvals_path).st_mtime_ns)
+            )
+        return tuple(sorted(files))
 
-    def _load(self, code: str, path: str):
+    def _load(self, path: str) -> Dict:
+        rules = _read_yaml(path)
+        geo = rules.setdefault("geographic_restrictions", {})
+        for name in rules.get("lists", []):
+            listing = _read_yaml(os.path.join(self.lists_dir, f"{name}.yaml"))
+            for group, target in listing["apply"].items():
+                merged = set(geo.get(target, [])) | set(listing["countries"][group])
+                geo[target] = sorted(merged)
+        return rules
+
+    def effective_rules(self) -> Dict[str, Dict]:
+        """Every rule file as written, merged, whether or not it is approved."""
+        loaded: Dict[str, Dict] = {}
+        for path, _ in self._scan():
+            if os.path.dirname(path) != self.rules_dir.rstrip("/"):
+                continue
+            code = os.path.basename(path).split(".")[0].upper()
+            try:
+                loaded[code] = self._load(path)
+            except Exception as error:
+                logger.error("Failed to load rules for %s: %s", code, error)
+        return loaded
+
+    def reload(self) -> None:
+        signature = self._scan()
+        candidates = self.effective_rules()
         try:
-            with open(path) as f:
-                rules = yaml.safe_load(f)
-            self._cache[code] = rules
-            logger.info(f"Loaded rules for jurisdiction: {code}")
-        except Exception as e:
-            logger.error(f"Failed to load rules for {code}: {e}")
+            approvals = _read_yaml(self.approvals_path)
+        except (OSError, ValueError, yaml.YAMLError):
+            approvals = {}
+
+        loaded: Dict[str, Dict] = {}
+        unapproved = []
+        codes = {
+            os.path.basename(path).split(".")[0].upper()
+            for path, _ in signature
+            if os.path.dirname(path) == self.rules_dir.rstrip("/")
+        }
+        for code in sorted(codes):
+            rules = candidates.get(code)
+            approved = rules is not None and (approvals.get(code) or {}).get(
+                "digest"
+            ) == rules_digest(rules)
+            if rules is not None and not approved:
+                unapproved.append(code)
+            if rules is not None and (approved or not settings.approval_required):
+                loaded[code] = rules
+            elif code in self._cache:
+                logger.error("Keeping previous rules for %s", code)
+                loaded[code] = self._cache[code]
+        self._cache = loaded
+        self.unapproved = unapproved
+        self._signature = signature
+
+    def _refresh(self) -> None:
+        if self._scan() != self._signature:
+            self.reload()
 
     def get(self, jurisdiction: str) -> Optional[Dict[str, Any]]:
+        self._refresh()
         return self._cache.get(jurisdiction.upper())
 
     def list_jurisdictions(self) -> List[str]:
-        return sorted(self._cache.keys())
+        self._refresh()
+        return sorted(self._cache)
 
     def check_transaction_limit(
         self, jurisdiction: str, amount: float, currency: str
     ) -> Dict[str, Any]:
-        """Check if a transaction amount exceeds jurisdiction-specific limits."""
-        rules = self.get(jurisdiction)
-        if not rules:
-            return {"allowed": True, "reason": "No rules defined for jurisdiction"}
-
-        limits = rules.get("transaction_limits", {})
-        max_single = limits.get("max_single_transaction")
-        if max_single and amount > max_single:
+        rules = self.get(jurisdiction) or {}
+        local = rules.get("currency", "USD")
+        limit = rules.get("transaction_limits", {}).get("max_single_transaction")
+        local_amount = convert(amount, currency, local)
+        if local_amount is None:
+            return {"allowed": False, "reason": f"Unsupported currency {currency}"}
+        if limit and local_amount > limit:
             return {
                 "allowed": False,
-                "reason": (
-                    f"Transaction of {amount} {currency} exceeds "
-                    f"{jurisdiction} limit of {max_single}"
-                ),
-                "limit": max_single,
+                "reason": f"{amount} {currency} exceeds limit of {limit} {local}",
+                "limit": limit,
             }
         return {"allowed": True}
 
     def check_age_gate(self, jurisdiction: str, age_years: float) -> Dict[str, Any]:
-        """Check if a user meets the minimum age requirement."""
-        rules = self.get(jurisdiction)
-        if not rules:
-            return {"allowed": True}
-
-        min_age = rules.get("age_gate", {}).get("minimum_age", 18)
-        if age_years < min_age:
+        rules = self.get(jurisdiction) or {}
+        minimum = rules.get("age_gate", {}).get("minimum_age", 18)
+        if age_years < minimum:
             return {
                 "allowed": False,
-                "reason": f"Minimum age {min_age} required in {jurisdiction}",
-                "min_age": min_age,
+                "reason": f"Minimum age {minimum} required in {jurisdiction}",
+                "min_age": minimum,
             }
         return {"allowed": True}
 
     def get_disclosures(self, jurisdiction: str) -> List[str]:
-        """Get required disclosures for a jurisdiction."""
-        rules = self.get(jurisdiction)
-        if not rules:
-            return []
-        return rules.get("required_disclosures", [])
+        return (self.get(jurisdiction) or {}).get("required_disclosures", [])
 
     def get_kyc_tier(self, jurisdiction: str, amount: float) -> str:
-        """Determine the KYC tier required for a given transaction amount."""
-        rules = self.get(jurisdiction)
-        if not rules:
-            return "standard"
-        tiers = rules.get("kyc_tiers", [])
+        tiers = (self.get(jurisdiction) or {}).get("kyc_tiers", [])
         for tier in sorted(tiers, key=lambda t: t.get("threshold", 0), reverse=True):
             if amount >= tier.get("threshold", 0):
                 return tier.get("level", "standard")
         return "basic"
 
-    def reload(self):
-        """Reload all rules from disk (hot-reload without restart)."""
-        self._cache.clear()
-        self._load_all()
-        logger.info("Rules reloaded from disk")
 
-
-# Singleton
 _engine: Optional[JurisdictionRuleEngine] = None
 
 

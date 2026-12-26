@@ -2,7 +2,7 @@
 
 import pytest
 
-# ── Webhook Tests ─────────────────────────────────────────────────────────────
+# -- Webhook Tests -------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -129,7 +129,7 @@ async def test_webhook_queuing(db):
     assert deliveries[0].status == "pending"
 
 
-# ── Rules Tests ───────────────────────────────────────────────────────────────
+# -- Rules Tests ---------------------------------------------------------------
 
 
 @pytest.mark.asyncio

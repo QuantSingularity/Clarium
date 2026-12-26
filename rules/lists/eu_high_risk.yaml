@@ -1,0 +1,37 @@
+# Annex to Delegated Regulation (EU) 2016/1675, as in force since 2026-01-29.
+# An amendment adopted 2026-12-07 (adds IQ, KW, PG; removes DZ, CI, CD, MC, NA)
+# was not yet in force when this was written. Apply it once published.
+source: https://finance.ec.europa.eu/financial-crime/anti-money-laundering-and-countering-financing-terrorism-international-level_en
+as_of: "2026-01-29"
+apply:
+  listed: high_risk_countries
+countries:
+  listed:
+    [
+      AF,
+      DZ,
+      AO,
+      BO,
+      VG,
+      CM,
+      CI,
+      KP,
+      CD,
+      HT,
+      IR,
+      KE,
+      LA,
+      LB,
+      MC,
+      MM,
+      NA,
+      NP,
+      RU,
+      SS,
+      SY,
+      TT,
+      VU,
+      VE,
+      VN,
+      YE,
+    ]

@@ -1,144 +1,382 @@
-name: CI
+name: CI/CD
+
+# Order: checks and security -> images (build, scan) -> smoke test of those images
+# -> publish (main and version tags only) -> release (version tags only).
 
 on:
   push:
     branches: [main, develop]
+    tags: ["v*"]
   pull_request:
     branches: [main, develop]
+  schedule:
+    # Weekly, security jobs only: catches newly disclosed vulnerabilities.
+    - cron: "17 4 * * 1"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: cicd-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.11"
+  NODE_VERSION: "24"
+
+# No build or dependency caches: a poisoned cache could reach published images.
 jobs:
-  # ============================================================
-  # Job 1 -- Code Quality Checks (Python & Prettier)
-  # ============================================================
-  code_quality:
-    name: Code Quality Checks
-    runs-on: ubuntu-latest
-
+  lint:
+    name: Lint and format
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.11"
+          python-version: ${{ env.PYTHON_VERSION }}
 
-      - name: Install Python formatters
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install autoflake black==25.11.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
 
-      - name: Check Python Code Quality
-        shell: bash
+      - name: Python formatting and unused imports
         run: |
-          set -euo pipefail
-          echo "=== Running autoflake check ==="
+          pip install -r backend/requirements-lint.txt
+          black --check .
           autoflake --remove-all-unused-imports --remove-unused-variables --recursive --check .
-          echo "=== Running black check ==="
-          black . --check
 
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
+      - name: Prettier
+        run: npx --yes prettier@3.10.3 --check "**/*.{js,jsx,json,html,css,md,yml,yaml}"
 
-      - name: Install Global Formatters
-        run: npm install -g prettier prettier-plugin-solidity
+      - name: Shell scripts
+        run: shellcheck --severity=warning start.sh scripts/*.sh
 
-      - name: Run Global Prettier Check
-        shell: bash
+      - name: Install actionlint and hadolint
         run: |
-          set -euo pipefail
-          NODE_GLOBAL=$(npm root -g)
-          echo "=== Running Prettier check ==="
-          prettier --plugin="$NODE_GLOBAL/prettier-plugin-solidity/dist/index.js" \
-            --check "**/*.{js,jsx,ts,tsx,json,html,css,md,sol,yml,yaml}"
+          cd "$RUNNER_TEMP"
+          curl -fsSLo actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          curl -fsSLo hadolint https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-x86_64
+          sha256sum --check <<'SUMS'
+          8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz
+          a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244  hadolint
+          SUMS
+          tar -xzf actionlint.tar.gz actionlint
+          chmod +x hadolint
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
-  # ============================================================
-  # Job 2 -- Backend Tests (Python / Pytest)
-  # ============================================================
-  # backend_tests:
-  #   name: Backend Tests
-  #   runs-on: ubuntu-latest
-  #   needs: code_quality
+      - name: Monitoring configuration and alert tests
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo prometheus.tar.gz https://github.com/prometheus/prometheus/releases/download/v3.15.1/prometheus-3.15.1.linux-amd64.tar.gz
+          curl -fsSLo alertmanager.tar.gz https://github.com/prometheus/alertmanager/releases/download/v0.34.2/alertmanager-0.34.2.linux-amd64.tar.gz
+          sha256sum --check <<'SUMS'
+          6a726885328ad9efebbf36e876ce2fb6225468a71fd1e7ce3ba666d5f4d97a84  prometheus.tar.gz
+          17ee14acd0f6ba6e25a436ff223d9c17ddd5cf484f543ad12f0932eaa89ba186  alertmanager.tar.gz
+          SUMS
+          tar -xzf prometheus.tar.gz --strip-components=1 --wildcards '*/promtool'
+          tar -xzf alertmanager.tar.gz --strip-components=1 --wildcards '*/amtool'
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/promtool" check rules monitoring/alerts.yml
+          "$RUNNER_TEMP/promtool" test rules monitoring/alerts_test.yml
+          "$RUNNER_TEMP/amtool" check-config monitoring/alertmanager.yml
 
-  #   env:
-  #     BACKEND_DIR: backend
+      - name: Dockerfiles
+        run: hadolint backend/Dockerfile frontend/Dockerfile
 
-  #   steps:
-  #     - name: Checkout repository
-  #       uses: actions/checkout@v4
+      - name: Workflows
+        run: |
+          actionlint
+          zizmor --offline .github/workflows
 
-  #     - name: Set up Python 3.11
-  #       uses: actions/setup-python@v5
-  #       with:
-  #         python-version: "3.11"
-  #         cache: "pip"
-  #         cache-dependency-path: backend/requirements.txt
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: lint
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: clarium
+          POSTGRES_PASSWORD: clarium
+          POSTGRES_DB: clarium_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U clarium"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-  #     - name: Install dependencies
-  #       run: |
-  #         python -m pip install --upgrade pip setuptools wheel
-  #         if [ -f "${BACKEND_DIR}/requirements.txt" ]; then
-  #           python -m pip install -r "${BACKEND_DIR}/requirements.txt"
-  #         fi
-  #         python -m pip install pytest pytest-cov pytest-asyncio
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
 
-  #     - name: Run backend test suite
-  #       working-directory: ${{ env.BACKEND_DIR }}
-  #       run: |
-  #         set -euo pipefail
-  #         pytest tests/ \
-  #           --tb=short \
-  #           --strict-markers \
-  #           -v \
-  #           --cov=. \
-  #           --cov-report=xml:coverage.xml
+      - name: Install OCR and database tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr poppler-utils postgresql-client
 
-  #     - name: Upload coverage report
-  #       if: always()
-  #       uses: actions/upload-artifact@v4
-  #       with:
-  #         name: backend-coverage-report
-  #         path: code/backend/coverage.xml
-  #         retention-days: 30
+      - name: Install dependencies
+        run: pip install -r backend/requirements-dev.txt
 
-  # ============================================================
-  # Job 3 -- Frontend Build
-  # ============================================================
-  frontend_build:
-    name: Frontend Build
-    runs-on: ubuntu-latest
-    needs: code_quality
+      - name: Tests on SQLite
+        working-directory: backend
+        run: pytest
 
+      - name: Tests on PostgreSQL with coverage gate
+        working-directory: backend
+        env:
+          TEST_DATABASE_URL: postgresql+asyncpg://clarium:clarium@localhost:5432/clarium_test
+        run: pytest --cov --cov-report=term --cov-report=xml --cov-fail-under=85
+
+      - name: Database migration test
+        env:
+          PGHOST: localhost
+          PGUSER: clarium
+          PGPASSWORD: clarium
+        run: bash scripts/test_migration.sh
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: backend-coverage
+          path: backend/coverage.xml
+          retention-days: 7
+
+  frontend:
+    name: Frontend tests and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: lint
     defaults:
       run:
         working-directory: frontend
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: "20"
-          cache: "npm"
-          cache-dependency-path: frontend/package-lock.json
+          persist-credentials: false
 
-      - name: Install dependencies
-        run: npm ci --legacy-peer-deps
-
-      - name: Build frontend
-        run: CI=false npm run build
-
-      - name: Upload build artifacts
-        if: success()
-        uses: actions/upload-artifact@v4
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          name: frontend-dist
-          path: frontend/dist/
-          retention-days: 7
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  dependency-audit:
+    name: Dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Python dependencies
+        run: |
+          pip install pip-audit==2.10.1
+          pip-audit -r backend/requirements.txt
+
+      - name: Node dependencies
+        working-directory: frontend
+        run: npm audit --audit-level=high
+
+  # The steps only apply to pull requests. The job itself always succeeds on
+  # other events, because a skipped job would also skip the image builds.
+  dependency-review:
+    name: Dependency review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fail-on-severity: high
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan full history with gitleaks
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum --check
+          tar -xzf gitleaks.tar.gz gitleaks
+          ./gitleaks git --redact --no-banner "$GITHUB_WORKSPACE"
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:${{ matrix.language }}
+
+  images:
+    name: Build and scan ${{ matrix.component }} image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs:
+      [
+        backend,
+        frontend,
+        dependency-audit,
+        dependency-review,
+        secret-scan,
+        codeql,
+      ]
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [backend, frontend]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+
+      - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: ${{ matrix.component }}
+          load: true
+          pull: true
+          tags: clarium-${{ matrix.component }}:local
+
+      - name: Scan for fixable high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: clarium-${{ matrix.component }}:local
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Save image
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: docker save "clarium-${COMPONENT}:local" | gzip > "${COMPONENT}.tar.gz"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: image-${{ matrix.component }}
+          path: ${{ matrix.component }}.tar.gz
+          retention-days: 1
+          compression-level: 0
+
+  smoke-test:
+    name: Docker Compose smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: images
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/images
+
+      - name: Load the scanned images
+        run: |
+          for archive in "$RUNNER_TEMP"/images/*.tar.gz; do
+            docker load --input "$archive"
+          done
+
+      - name: Start the stack
+        run: |
+          bash scripts/init_env.sh
+          docker compose --profile monitoring up -d --no-build --wait --wait-timeout 240
+
+      - name: Run smoke test
+        env:
+          PROMETHEUS_URL: http://localhost:9090
+        run: bash scripts/smoke_test.sh
+
+      - name: Check the webhook worker stayed up
+        run: docker compose ps --status running --services | grep -x webhook-worker
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose --profile monitoring logs --no-color
+
+  ci-success:
+    name: CI success
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs:
+      [
+        lint,
+        backend,
+        frontend,
+        dependency-audit,
+        dependency-review,
+        secret-scan,
+        codeql,
+        images,
+        smoke-test,
+      ]
+    if: always() && github.event_name != 'schedule'
+    steps:
+      - name: Require every job above to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
