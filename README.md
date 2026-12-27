@@ -40,37 +40,30 @@ Compose stack, with random secrets generated on first start.
 ## Architecture
 
 ```mermaid
-flowchart TB
-    dash(["<b>Admin dashboard</b><br/>React behind nginx :3000"])
-    apps(["<b>Your services</b><br/>service API key"])
+flowchart LR
+    dash(["Admin dashboard<br/>React behind nginx :3000"])
+    apps(["Your services<br/>service API key"])
+    gate["FastAPI gateway :8000<br/>API keys, rate limits"]
+    redis[("Redis<br/>rate counters")]
+    kyc["KYC pipeline<br/>OCR, scoring, review"]
+    aml["AML engine<br/>rules, PEP screening"]
+    files[("Uploads volume<br/>encrypted documents")]
+    engine["Rule engine<br/>limits, age gates,<br/>country lists"]
+    yaml[("rules/<br/>YAML files")]
+    pg[("PostgreSQL<br/>records, audit chains,<br/>webhook queue")]
+    worker[["Webhook worker<br/>delivery, gauges,<br/>audit checks"]]
+    hooks(["Your endpoints"])
 
-    subgraph api["FastAPI :8000"]
-        gate["<b>Gateway</b><br/>API keys and rate limits"]
-        kyc["<b>KYC pipeline</b><br/>OCR, scoring, review"]
-        aml["<b>AML engine</b><br/>rules and PEP screening"]
-        engine["<b>Rule engine</b><br/>limits, age gates, country lists"]
-    end
-
-    redis[("<b>Redis</b><br/>rate counters")]
-    files[("<b>Uploads volume</b><br/>encrypted documents")]
-    pg[("<b>PostgreSQL</b><br/>records, audit chains, webhook queue")]
-    yaml[("<b>rules/</b><br/>YAML files")]
-    worker[["<b>Webhook worker</b><br/>delivery, gauges, audit checks"]]
-    hooks(["<b>Your endpoints</b>"])
-
-    dash --> gate
-    apps --> gate
+    dash & apps --> gate
     gate --> redis
-    gate --> kyc
-    gate --> aml
+    gate --> kyc & aml
     kyc --> files
-    kyc --> engine
-    aml --> engine
-    kyc --> pg
-    aml --> pg
-    engine --> yaml
-    pg --> worker
-    worker -- "HMAC signed" --> hooks
+    kyc & aml --> engine --> yaml
+    kyc & aml --> pg
+    pg --> worker -->|HMAC signed| hooks
+
+    classDef edge fill:#1f6feb,stroke:#58a6ff,color:#fff
+    class dash,apps,hooks edge
 ```
 
 A KYC or AML request writes its record, its audit event and any queued webhook in
