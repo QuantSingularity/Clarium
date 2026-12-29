@@ -36,8 +36,9 @@ the open items and then approve each file with `src.tools.approve_rules`.
 
 ## Gaps the rule files cannot fix
 
-- **There is no sanctions name screening.** Only the PEP list is screened. This
-  must be solved before handling real customers.
+- **Sanctions screening is limited.** Applicants are screened against an OFAC
+  format list you supply. Verified customers are not re-screened when the list
+  changes, and AML counterparties and companies are not screened.
 - Regional embargoes (Crimea, Donetsk, Luhansk) cannot be expressed with
   country codes.
 - Daily and single transaction limits are internal policy, with no legal source

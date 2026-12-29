@@ -62,6 +62,7 @@ export const audit = {
 
 // -- Admin ---------------------------------------------------------------------
 export const admin = {
+  sanctions: () => api.get("/admin/sanctions"),
   stats: () => api.get("/admin/stats"),
   pepList: () => api.get("/admin/pep/list"),
   addPep: (data) => api.post("/admin/pep", data),
