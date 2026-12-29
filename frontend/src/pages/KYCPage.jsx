@@ -11,6 +11,7 @@ import {
   colors,
   Input,
 } from "../components/UI";
+import SanctionsPanel from "../components/SanctionsPanel";
 import { format } from "date-fns";
 
 const STATUS_OPTIONS = [
@@ -91,6 +92,12 @@ export default function KYCPage() {
     ...(selected?.fraud_signals || []),
     ...(selected?.review_flags || []),
   ];
+
+  // The API refuses these approvals without a note, so say so up front.
+  const notesRequired =
+    reviewStatus === "verified" &&
+    selected?.sanctions &&
+    selected.sanctions.status !== "clear";
 
   const columns = [
     { key: "user_id", label: "User ID" },
@@ -188,7 +195,12 @@ export default function KYCPage() {
           onClick={() => setSelected(null)}
         >
           <Card
-            style={{ width: "440px", maxWidth: "90vw" }}
+            style={{
+              width: "440px",
+              maxWidth: "90vw",
+              maxHeight: "90vh",
+              overflowY: "auto",
+            }}
             onClick={(e) => e.stopPropagation()}
           >
             <h3
@@ -242,6 +254,11 @@ export default function KYCPage() {
               />
             )}
 
+            <SanctionsPanel
+              screening={selected.sanctions}
+              dateOfBirth={selected.date_of_birth}
+            />
+
             {selected.status === "review" ? (
               <>
                 <div style={{ marginBottom: "12px" }}>
@@ -272,7 +289,11 @@ export default function KYCPage() {
 
                 <Input
                   label="Reviewer Notes"
-                  placeholder="Optional notes for this decision…"
+                  placeholder={
+                    notesRequired
+                      ? "Required: how was the sanctions result checked?"
+                      : "Optional notes for this decision…"
+                  }
                   value={reviewNotes}
                   onChange={(e) => setReviewNotes(e.target.value)}
                 />
@@ -300,7 +321,10 @@ export default function KYCPage() {
                 </Button>
               )}
               {selected.status === "review" && (
-                <Button onClick={handleReview} disabled={reviewing}>
+                <Button
+                  onClick={handleReview}
+                  disabled={reviewing || (notesRequired && !reviewNotes.trim())}
+                >
                   {reviewing ? "Saving…" : "Submit Decision"}
                 </Button>
               )}

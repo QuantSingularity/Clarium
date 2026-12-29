@@ -26,6 +26,7 @@ ENCRYPTED_COLUMNS = {
         "document_number",
         "ocr_raw",
         "reviewer_notes",
+        "sanctions_screening",
     ],
     "aml_checks": ["sender_name", "counterparty_name", "pep_match_details"],
     "webhook_registrations": ["secret"],

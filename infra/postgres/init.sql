@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS kyc_submissions (
     ocr_confidence  FLOAT,
     identity_score  FLOAT,          -- computed composite score 0-1
     reviewer_notes  TEXT,
+    sanctions_status       VARCHAR(16),  -- NULL: screening was not required
+    sanctions_list_version VARCHAR(64),  -- SHA-256 of the list files used
+    sanctions_screening    TEXT,         -- encrypted result and matches
     submitted_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     verified_at     TIMESTAMPTZ,

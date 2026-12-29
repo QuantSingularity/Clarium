@@ -1,10 +1,12 @@
 """
 Admin Router
 GET /admin/stats     - Dashboard summary counts
+GET /admin/sanctions - Whether the sanctions list is usable
 GET /admin/pep/list  - View PEP list
 POST /admin/pep      - Add PEP entry
 """
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -16,6 +18,7 @@ from ..models import AMLCheck, AuditEvent, KYCSubmission, PEPEntry
 from ..schemas import PEPCreateRequest
 from ..security.auth import Principal, require_admin
 from ..services.audit_service import log_event
+from ..services.sanctions import POSSIBLE_MATCH, list_status
 from .dependencies import client_ip
 
 router = APIRouter(dependencies=[Depends(require_admin)])
@@ -34,6 +37,13 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
         ).group_by(KYCSubmission.status)
     )
     kyc_counts = {row.status: row.count for row in kyc_result}
+
+    sanctions_review = await db.scalar(
+        select(func.count(KYCSubmission.id)).where(
+            KYCSubmission.status == "review",
+            KYCSubmission.sanctions_status == POSSIBLE_MATCH,
+        )
+    )
 
     # AML counts
     aml_total = await db.execute(select(func.count(AMLCheck.id)))
@@ -58,6 +68,7 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
             "review": kyc_counts.get("review", 0),
             "verified": kyc_counts.get("verified", 0),
             "rejected": kyc_counts.get("rejected", 0),
+            "sanctions_review": sanctions_review,
         },
         "aml": {
             "total": aml_total.scalar_one(),
@@ -69,6 +80,12 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
         },
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@router.get("/sanctions")
+async def sanctions_list_status():
+    """Version, age and size of the sanctions list, or why it cannot be used."""
+    return await asyncio.to_thread(list_status)
 
 
 @router.get("/pep/list")

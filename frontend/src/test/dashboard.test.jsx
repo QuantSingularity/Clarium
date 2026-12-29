@@ -155,6 +155,41 @@ describe("KYC tamper signals", () => {
   });
 });
 
+describe("KYC sanctions matches", () => {
+  const flagged = {
+    user_id: "u1",
+    status: "review",
+    date_of_birth: "1968-03-14",
+    sanctions: {
+      status: "possible_match",
+      list_version: "v1",
+      match_count: 1,
+      matches: [
+        {
+          ent_num: 90001,
+          listed_name: "EXAMPLE, Person",
+          program: "EXAMPLE-EO1",
+          explanation: "Exact primary match on example, person.",
+          listed_births: ["14 Mar 1968"],
+        },
+      ],
+    },
+  };
+
+  it("are explained and need a note before approval", async () => {
+    vi.spyOn(kyc, "queue").mockResolvedValue({ data: [flagged] });
+    render(<KYCPage />);
+    fireEvent.click(await screen.findByText("u1"));
+    expect(screen.getByText("EXAMPLE, Person")).toBeInTheDocument();
+    const submit = screen.getByRole("button", { name: "Submit Decision" });
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Reviewer Notes"), {
+      target: { value: "Different person, checked passport" },
+    });
+    expect(submit).toBeEnabled();
+  });
+});
+
 describe("AML dialog", () => {
   it("stays open when its content is clicked", async () => {
     vi.spyOn(aml, "flags").mockResolvedValue({ data: [amlCase("flagged")] });

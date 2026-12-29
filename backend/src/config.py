@@ -3,7 +3,7 @@ from datetime import date
 from typing import Dict, List, Optional, Tuple
 
 from cryptography.fernet import Fernet
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MIN_SECRET_LENGTH = 32
@@ -93,6 +93,12 @@ class Settings(BaseSettings):
     webhook_timeout_seconds: int = 10
     webhook_allowed_private_hosts: str = ""
 
+    # Sanctions screening of KYC applicants against sdn.csv and alt.csv in
+    # SANCTIONS_LIST_DIR. Always required when ENVIRONMENT=production.
+    sanctions_screening_enabled: bool = False
+    sanctions_list_dir: str = "./sanctions"
+    sanctions_max_age_hours: int = Field(72, gt=0)
+
     rules_dir: str = "./rules/jurisdictions"
     # None means "required when ENVIRONMENT=production".
     rules_require_approval: Optional[bool] = None
@@ -126,6 +132,10 @@ class Settings(BaseSettings):
         if self.environment == "production" and not self.fx_rates_url:
             raise ValueError("FX_RATES_URL is required in production.")
         return self
+
+    @property
+    def sanctions_required(self) -> bool:
+        return self.sanctions_screening_enabled or self.environment == "production"
 
     @property
     def approval_required(self) -> bool:

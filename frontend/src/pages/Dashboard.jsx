@@ -16,6 +16,7 @@ const CHART_COLORS = ["#6366f1", "#10b981", "#f59e0b", "#ef4444", "#3b82f6"];
 export default function Dashboard() {
   const [stats, setStats] = useState(null);
   const [error, setError] = useState(null);
+  const [sanctions, setSanctions] = useState(null);
 
   useEffect(() => {
     admin
@@ -24,6 +25,10 @@ export default function Dashboard() {
       .catch(() =>
         setError("Could not load dashboard stats. Is the API running?"),
       );
+    admin
+      .sanctions()
+      .then((r) => setSanctions(r.data))
+      .catch(() => setSanctions(null));
   }, []);
 
   if (error) return <Alert type="error" message={error} />;
@@ -48,6 +53,16 @@ export default function Dashboard() {
           })}
         </p>
       </div>
+
+      {sanctions?.required && sanctions.status !== "ok" && (
+        <Alert
+          type="error"
+          message={`Sanctions list ${sanctions.status}: nobody is verified automatically. ${sanctions.message || ""}`}
+        />
+      )}
+      {sanctions?.required === false && (
+        <Alert type="error" message="Sanctions screening is off." />
+      )}
 
       {/* KYC stat row */}
       <div style={{ marginBottom: "12px" }}>
@@ -83,6 +98,11 @@ export default function Dashboard() {
           <StatCard
             label="Rejected"
             value={stats.kyc.rejected}
+            color={colors.red}
+          />
+          <StatCard
+            label="Sanctions Matches"
+            value={stats.kyc.sanctions_review ?? 0}
             color={colors.red}
           />
         </div>

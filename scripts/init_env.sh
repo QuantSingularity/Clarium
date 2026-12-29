@@ -34,6 +34,9 @@ if needs_value DATA_ENCRYPTION_KEYS; then set_var DATA_ENCRYPTION_KEYS "$(random
 
 if needs_value METRICS_TOKEN; then set_var METRICS_TOKEN "$(random_hex)"; fi
 
+# Mounted into the API. Created here so that Docker does not create it as root.
+mkdir -p sanctions
+
 # Files mounted into Prometheus and Alertmanager, which run as their own users.
 value_of() { grep "^$1=" .env | tail -1 | cut -d= -f2-; }
 mkdir -p monitoring/secrets

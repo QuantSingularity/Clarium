@@ -148,6 +148,31 @@ docker compose exec -T postgres psql -U clarium -d clarium \
   < infra/postgres/sample_pep.sql
 ```
 
+### Sanctions screening
+
+Applicants are screened against a list you supply in OFAC's SDN CSV format.
+Download `sdn.csv` and `alt.csv` from OFAC, put them in `./sanctions`, and set
+`SANCTIONS_SCREENING_ENABLED=true` in `.env`. With `ENVIRONMENT=production`,
+screening is always required.
+
+While screening is required and the list is missing, unreadable, empty or older
+than `SANCTIONS_MAX_AGE_HOURS`, nobody is verified automatically. The age is the
+file modification time, so fetch the files again on a schedule; the API reads new
+files without a restart.
+
+To try it with made up names, on a test system only:
+
+```bash
+cp infra/sanctions/sample/*.csv sanctions/
+```
+
+A database created before screening was added needs one migration:
+
+```bash
+docker compose exec -T postgres psql -U clarium -d clarium \
+  < infra/postgres/migrations/004_sanctions_screening.sql
+```
+
 ### Upgrading from 0.1
 
 ```bash
@@ -205,27 +230,30 @@ Settings are read from `.env`. See `.env.example` for the full file.
 
 ### KYC, AML and webhooks
 
-| Variable                        | Default     | Purpose                                               |
-| ------------------------------- | ----------- | ----------------------------------------------------- |
-| `OCR_SERVICE_URL`               | `tesseract` | `tesseract`, `mock` or an `http(s)` service           |
-| `KYC_SCORE_THRESHOLD_VERIFIED`  | `0.75`      | Score needed to verify automatically                  |
-| `KYC_SCORE_THRESHOLD_REVIEW`    | `0.50`      | Score below which an application is rejected          |
-| `KYC_MINIMUM_AGE`               | `18`        | Minimum applicant age; a rule file can raise it       |
-| `DEFAULT_JURISDICTION`          | `US`        | Used when a request names none                        |
-| `AML_REQUIRE_KYC`               | `true`      | Require `user_id` and flag customers not verified     |
-| `AML_AMOUNT_THRESHOLD`          | `10000`     | USD fallback when a rule file has no reporting limit  |
-| `AML_VELOCITY_WINDOW_MINUTES`   | `60`        | Velocity window                                       |
-| `AML_VELOCITY_MAX_TRANSACTIONS` | `10`        | Transactions allowed per window                       |
-| `AML_HIGH_RISK_SCORE`           | `0.70`      | Total score that flags a transaction                  |
-| `FX_RATES_URL`                  | empty       | Live rate feed; empty uses a fixed table              |
-| `FX_MAX_AGE_HOURS`              | `48`        | Oldest rates accepted from the feed                   |
-| `WEBHOOK_MAX_RETRIES`           | `3`         | Total delivery attempts                               |
-| `WEBHOOK_RETRY_BACKOFF_SECONDS` | `30`        | First retry delay, doubled each time                  |
-| `WEBHOOK_TIMEOUT_SECONDS`       | `10`        | Request timeout                                       |
-| `WEBHOOK_ALLOWED_PRIVATE_HOSTS` | empty       | Internal hosts that webhooks may target               |
-| `RULES_REQUIRE_APPROVAL`        | unset       | Require rule sign-off; unset means only in production |
-| `ALERT_WEBHOOK_URL`             | empty       | Where Alertmanager posts alerts                       |
-| `AUDIT_VERIFY_INTERVAL_SECONDS` | `900`       | How often the worker verifies the audit log           |
+| Variable                        | Default       | Purpose                                               |
+| ------------------------------- | ------------- | ----------------------------------------------------- |
+| `OCR_SERVICE_URL`               | `tesseract`   | `tesseract`, `mock` or an `http(s)` service           |
+| `KYC_SCORE_THRESHOLD_VERIFIED`  | `0.75`        | Score needed to verify automatically                  |
+| `KYC_SCORE_THRESHOLD_REVIEW`    | `0.50`        | Score below which an application is rejected          |
+| `KYC_MINIMUM_AGE`               | `18`          | Minimum applicant age; a rule file can raise it       |
+| `DEFAULT_JURISDICTION`          | `US`          | Used when a request names none                        |
+| `AML_REQUIRE_KYC`               | `true`        | Require `user_id` and flag customers not verified     |
+| `AML_AMOUNT_THRESHOLD`          | `10000`       | USD fallback when a rule file has no reporting limit  |
+| `AML_VELOCITY_WINDOW_MINUTES`   | `60`          | Velocity window                                       |
+| `AML_VELOCITY_MAX_TRANSACTIONS` | `10`          | Transactions allowed per window                       |
+| `AML_HIGH_RISK_SCORE`           | `0.70`        | Total score that flags a transaction                  |
+| `FX_RATES_URL`                  | empty         | Live rate feed; empty uses a fixed table              |
+| `FX_MAX_AGE_HOURS`              | `48`          | Oldest rates accepted from the feed                   |
+| `WEBHOOK_MAX_RETRIES`           | `3`           | Total delivery attempts                               |
+| `WEBHOOK_RETRY_BACKOFF_SECONDS` | `30`          | First retry delay, doubled each time                  |
+| `WEBHOOK_TIMEOUT_SECONDS`       | `10`          | Request timeout                                       |
+| `WEBHOOK_ALLOWED_PRIVATE_HOSTS` | empty         | Internal hosts that webhooks may target               |
+| `RULES_REQUIRE_APPROVAL`        | unset         | Require rule sign-off; unset means only in production |
+| `ALERT_WEBHOOK_URL`             | empty         | Where Alertmanager posts alerts                       |
+| `AUDIT_VERIFY_INTERVAL_SECONDS` | `900`         | How often the worker verifies the audit log           |
+| `SANCTIONS_SCREENING_ENABLED`   | `false`       | Screen applicants; always on in production            |
+| `SANCTIONS_LIST_DIR`            | `./sanctions` | Folder holding `sdn.csv` and `alt.csv`                |
+| `SANCTIONS_MAX_AGE_HOURS`       | `72`          | Older lists are treated as unusable                   |
 
 ---
 
@@ -363,14 +391,15 @@ also accept an administrator key.
 
 ### Admin and system
 
-| Method   | Endpoint          | Access        | Description              |
-| -------- | ----------------- | ------------- | ------------------------ |
-| `GET`    | `/admin/stats`    | admin         | Dashboard summary counts |
-| `GET`    | `/admin/pep/list` | admin         | View the PEP list        |
-| `POST`   | `/admin/pep`      | admin         | Add a PEP entry          |
-| `DELETE` | `/admin/pep/{id}` | admin         | Remove a PEP entry       |
-| `GET`    | `/health`         | public        | Process liveness         |
-| `GET`    | `/metrics`        | metrics token | Prometheus metrics       |
+| Method   | Endpoint           | Access        | Description              |
+| -------- | ------------------ | ------------- | ------------------------ |
+| `GET`    | `/admin/stats`     | admin         | Dashboard summary counts |
+| `GET`    | `/admin/sanctions` | admin         | Sanctions list status    |
+| `GET`    | `/admin/pep/list`  | admin         | View the PEP list        |
+| `POST`   | `/admin/pep`       | admin         | Add a PEP entry          |
+| `DELETE` | `/admin/pep/{id}`  | admin         | Remove a PEP entry       |
+| `GET`    | `/health`          | public        | Process liveness         |
+| `GET`    | `/metrics`         | metrics token | Prometheus metrics       |
 
 ---
 
@@ -444,6 +473,32 @@ onboarding real customers: it can be plugged in through `OCR_SERVICE_URL` and
 may return its own `fraud_signals`.
 
 ---
+
+### Sanctions screening
+
+The declared name, and any name read from the document, is compared with every
+individual and alias on the list. The comparison ignores case, accents,
+punctuation and word order, and tolerates small spelling differences. A single
+shared first name or surname is not enough on its own.
+
+| Outcome          | Meaning                               | Result                       |
+| ---------------- | ------------------------------------- | ---------------------------- |
+| `clear`          | Nothing found                         | Normal decision              |
+| `possible_match` | Similar to a listed person            | Always goes to manual review |
+| `unscreenable`   | The name is not in the Latin alphabet | Never verified automatically |
+| `unavailable`    | The list cannot be used               | Never verified automatically |
+
+Reviewers see the listed name, the programme, the listed dates of birth and why
+it matched. Approving anything other than `clear` needs a note, and the applicant
+is screened again with the current list first. Applicants and service keys are
+never told about a match. The audit log records the outcome and list version,
+without names or dates of birth.
+
+This is screening at the time of verification only. It does not re-screen
+verified customers when the list changes, screen companies or AML
+counterparties, read other lists, transliterate other alphabets, or check
+adverse media. Test the matching against your own risk appetite before relying
+on it.
 
 ## AML Monitoring
 
@@ -552,8 +607,7 @@ name them, and only ever add countries. They must be updated when the publishers
 change them.
 
 `rules/COMPLIANCE_REVIEW.md` records what was checked, what is internal policy and
-what is still open, including that **sanctions name screening does not exist**.
-It is not a compliance sign-off. With `ENVIRONMENT=production` (or
+what is still open. It is not a compliance sign-off. With `ENVIRONMENT=production` (or
 `RULES_REQUIRE_APPROVAL=true`) a rule set is used only after a reviewer approves
 that exact content:
 

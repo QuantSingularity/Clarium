@@ -41,6 +41,12 @@ from ..services.kyc_service import (
 )
 from ..services.ocr import OCRUnavailable, UnreadableDocument, run_ocr
 from ..services.rule_engine import get_rule_engine
+from ..services.sanctions import (
+    CLEAR,
+    POSSIBLE_MATCH,
+    audit_summary,
+    screen_applicant,
+)
 from ..services.screening import screen_names
 from ..services.webhook_service import queue_event
 from .dependencies import client_ip, resolve_jurisdictions
@@ -116,6 +122,12 @@ async def _reuse_signals(
         if other:
             signals.append(signal)
     return signals
+
+
+def _record_screening(submission: KYCSubmission, screening: Dict) -> None:
+    submission.sanctions_status = screening["status"]
+    submission.sanctions_list_version = screening["list_version"]
+    submission.sanctions_screening = screening
 
 
 def _stamp(submission: KYCSubmission, status: str) -> None:
@@ -257,6 +269,12 @@ async def upload_document(
                 [submission.full_name, *(n for n in read_names if isinstance(n, str))],
             )
         )
+        births = [submission.date_of_birth]
+        if ocr.get("mrz_verified") and read_birth:
+            births.append(date.fromisoformat(read_birth))
+        screening = await screen_applicant(
+            submission.full_name, [n for n in read_names if n], births
+        )
         file_digest = _digest(content)
         signals = sorted(
             {
@@ -273,6 +291,12 @@ async def upload_document(
             dob_match=breakdown["date_of_birth_match"],
             pep_match=pep_match,
             suspicious=bool(signals),
+            sanctions=screening["status"] if screening else None,
+        )
+        possible_match = bool(screening) and screening["status"] == POSSIBLE_MATCH
+        not_screened = bool(screening) and screening["status"] not in (
+            CLEAR,
+            POSSIBLE_MATCH,
         )
 
         # Tells the reviewer why an application needs a decision.
@@ -281,6 +305,8 @@ async def upload_document(
             for flag, raised in (
                 ("name_not_confirmed", not breakdown["name_match"]),
                 ("pep_match", pep_match),
+                ("sanctions_possible_match", possible_match),
+                ("sanctions_not_screened", not_screened),
             )
             if raised
         ]
@@ -291,6 +317,8 @@ async def upload_document(
         submission.ocr_raw = ocr
         submission.ocr_confidence = breakdown["ocr_confidence"]
         submission.identity_score = score
+        if screening:
+            _record_screening(submission, screening)
         _stamp(submission, status)
 
         await queue_event(
@@ -311,6 +339,7 @@ async def upload_document(
                 "fraud_signals": signals,
                 "filename": filename,
                 "size_bytes": len(content),
+                **({"sanctions": audit_summary(screening)} if screening else {}),
             },
             ip_address=client_ip(request),
         )
@@ -340,7 +369,12 @@ async def get_kyc_status(
     principal: Principal = Depends(require_service),
     db: AsyncSession = Depends(get_db),
 ):
-    return await _get_submission(db, user_id, principal)
+    submission = await _get_submission(db, user_id, principal)
+    response = KYCStatusResponse.model_validate(submission)
+    # Notes on a screening case could tell the applicant that they matched.
+    if principal.role != "admin" and submission.sanctions_status not in (None, CLEAR):
+        response.reviewer_notes = None
+    return response
 
 
 @router.get("/document/{user_id}")
@@ -382,6 +416,24 @@ async def get_document(
     )
 
 
+async def _rescreen(submission: KYCSubmission) -> Optional[Dict]:
+    """Screen again using the declared name and the names read at upload."""
+    ocr = submission.ocr_raw or {}
+    births = [submission.date_of_birth]
+    if ocr.get("mrz_verified") and ocr.get("extracted_date_of_birth"):
+        births.append(date.fromisoformat(ocr["extracted_date_of_birth"]))
+    return await screen_applicant(
+        submission.full_name,
+        [n for n in [ocr.get("extracted_name"), *ocr.get("document_names", [])] if n],
+        births,
+    )
+
+
+def _unseen_matches(recorded: Optional[Dict], current: Dict) -> bool:
+    seen = {m["ent_num"] for m in (recorded or {}).get("matches", [])}
+    return any(m["ent_num"] not in seen for m in current["matches"])
+
+
 @router.patch("/review/{user_id}", response_model=KYCStatusResponse)
 async def review_kyc(
     user_id: str,
@@ -390,13 +442,55 @@ async def review_kyc(
     admin: Principal = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Manual decision on an application that is in review."""
+    """
+    Manual decision on an application that is in review.
+
+    Verifying screens the applicant again with the current list. A match the
+    reviewer has not seen stops the decision. Verifying over a possible match, or
+    without a completed screening, needs reviewer notes.
+    """
     submission = await _get_submission(db, user_id, for_update=True)
     old_status = submission.status
     if old_status != "review" or not is_valid_transition(old_status, body.status):
         raise HTTPException(400, f"Invalid transition: {old_status} to {body.status}")
     if body.status == "verified" and _is_underage(submission):
         raise HTTPException(400, "Underage applicants cannot be verified")
+
+    recorded = submission.sanctions_screening
+    current = None
+    if body.status == "verified":
+        current = await _rescreen(submission)
+        if current and _unseen_matches(recorded, current):
+            _record_screening(submission, current)
+            await log_event(
+                db,
+                entity_type="kyc",
+                entity_id=user_id,
+                event_type="kyc.screened",
+                payload={"sanctions": audit_summary(current)},
+                actor_id=admin.name,
+                ip_address=client_ip(request),
+            )
+            await db.commit()
+            raise HTTPException(
+                409,
+                "Screening found a possible sanctions match that was not shown "
+                "before. Reload the application and check it.",
+            )
+        # The latest screening counts, and a match once found is never forgotten.
+        latest = current or recorded
+        flagged = (latest and latest["status"] != CLEAR) or (
+            recorded and recorded["status"] == POSSIBLE_MATCH
+        )
+        if flagged and not (body.reviewer_notes or "").strip():
+            raise HTTPException(
+                400,
+                "Reviewer notes are required: say how the sanctions match or the "
+                "missing screening was checked",
+            )
+        # An earlier match stays on record even if the list no longer has it.
+        if current and submission.sanctions_status != POSSIBLE_MATCH:
+            _record_screening(submission, current)
 
     _stamp(submission, body.status)
     if body.reviewer_notes:
@@ -414,6 +508,8 @@ async def review_kyc(
             "old_status": old_status,
             "new_status": body.status,
             "has_reviewer_notes": bool(body.reviewer_notes),
+            **({"sanctions_on_file": audit_summary(recorded)} if recorded else {}),
+            **({"sanctions_at_decision": audit_summary(current)} if current else {}),
         },
         actor_id=admin.name,
         ip_address=client_ip(request),
@@ -442,6 +538,8 @@ async def kyc_queue(
             "identity_score": r.identity_score,
             "fraud_signals": r.fraud_signals or [],
             "review_flags": (r.ocr_raw or {}).get("review_flags", []),
+            "date_of_birth": r.date_of_birth,
+            "sanctions": r.sanctions_screening,
             "submitted_at": r.submitted_at,
             "updated_at": r.updated_at,
         }

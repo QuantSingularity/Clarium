@@ -43,6 +43,9 @@ htmlcov/
 # Uploads
 uploads/
 
+# Operator supplied sanctions list
+/sanctions/
+
 # OS
 .DS_Store
 Thumbs.db

@@ -60,6 +60,7 @@ services:
     volumes:
       - uploads_data:/app/uploads
       - ./rules:/app/rules
+      - ./sanctions:/app/sanctions:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:

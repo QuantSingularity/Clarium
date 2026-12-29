@@ -3,6 +3,7 @@ Clarium - RegTech Compliance Module
 FastAPI application entry point.
 """
 
+import asyncio
 import hmac
 import logging
 from contextlib import asynccontextmanager
@@ -20,6 +21,7 @@ from .models import PEPEntry
 from .routers import admin, aml, audit, kyc, rules, webhooks
 from .services import metrics
 from .services.rule_engine import get_rule_engine
+from .services.sanctions import list_status
 
 logging.basicConfig(level=settings.log_level)
 logger = logging.getLogger("clarium")
@@ -37,6 +39,15 @@ async def lifespan(app: FastAPI):
     async with AsyncSessionLocal() as db:
         if not await db.scalar(select(PEPEntry.id).limit(1)):
             logger.warning("The PEP list is empty: PEP screening will match nobody")
+    sanctions = await asyncio.to_thread(list_status)
+    if not sanctions["required"]:
+        logger.warning("Sanctions screening is off: applicants are not screened")
+    elif sanctions["status"] != "ok":
+        logger.error(
+            "Sanctions list %s: no applicant will be verified automatically. %s",
+            sanctions["status"],
+            sanctions["message"],
+        )
     yield
     logger.info("Clarium API shutdown.")
 

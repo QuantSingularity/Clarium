@@ -2,8 +2,12 @@
 Clarium KYC Service
 
 The score measures how well a document matches the application. It never
-overrides hard rules: an underage applicant is always rejected, and a mismatch
-or PEP hit can never be verified automatically.
+overrides hard rules: an underage applicant is rejected, and a mismatch or PEP
+hit can never be verified automatically.
+
+A possible sanctions match always goes to a person, even when the application
+would otherwise be rejected. Without a completed screening, where one is
+required, nothing is verified automatically.
 
 A date of birth read from the document must agree before auto verification.
 """
@@ -12,6 +16,7 @@ from datetime import date
 from typing import Any, Dict, Optional, Tuple
 
 from ..config import settings
+from .sanctions import CLEAR, POSSIBLE_MATCH
 from .screening import normalize_name
 
 VALID_TRANSITIONS = {
@@ -72,11 +77,15 @@ def decide_status(
     dob_match: bool,
     pep_match: bool,
     suspicious: bool = False,
+    sanctions: Optional[str] = None,  # screening outcome, None if not required
 ) -> str:
+    if sanctions == POSSIBLE_MATCH:
+        return "review"
     if underage or score < settings.kyc_score_threshold_review:
         return "rejected"
     identity = name_match and number_match and dob_match
-    clean = identity and not pep_match and not suspicious
+    screened = sanctions in (None, CLEAR)
+    clean = identity and not pep_match and not suspicious and screened
     if clean and score >= settings.kyc_score_threshold_verified:
         return "verified"
     return "review"

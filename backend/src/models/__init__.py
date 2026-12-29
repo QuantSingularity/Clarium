@@ -47,6 +47,10 @@ class KYCSubmission(Base):
     ocr_confidence = Column(Float)
     identity_score = Column(Float)
     reviewer_notes = Column(EncryptedText)
+    # None: screening was not required when this application was processed.
+    sanctions_status = Column(String(16))
+    sanctions_list_version = Column(String(64))
+    sanctions_screening = Column(EncryptedJSON)
     submitted_at = Column(DateTime(timezone=True), default=_now)
     updated_at = Column(DateTime(timezone=True), default=_now, onupdate=_now)
     verified_at = Column(DateTime(timezone=True))
